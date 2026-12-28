@@ -38,3 +38,11 @@ The backend renders the baseline and checks placement, counts tokens using /toke
 ## Evidence and limits
 
 The two input blobs were checked against Studio 9ccda129. The overlay was tested against those two files in staging. The tests cross the TypeScript and Python boundary using a FastAPI test client, synthetic selector and engine, and simulate a JSON transcript round trip. A separate HTTP fixture covers ordinary and streamed model responses. The full Studio checkout, frontend build, actual owner profile, checkpoint, attachment support and SQLite persistence remain unverified. No real Prometheus outcome is inferred from these checks.
+
+## Source reuse and text attachments
+
+- Studio snapshot 9ccda129 contributes the existing composer, collectTextParts, modelVisibleMessage and attachmentBodyText. Use the full serialized text part, never the capped preview. Stop when the host excludes a file, the part is incomplete or the corresponding user turns no longer align. The adapter does not read arbitrary disk paths, download URLs or implement a separate document parser.
+- Open WebUI snapshot 8c1a7fe4 (upstream 8f8ff29b), backend/open_webui/utils/middleware.py, contributes get_citation_ids and an adapted get_source_context in sources.py. Use whole escaped text and filenames, omit paths and paragraph insertions. Numbering is scoped to the current supplied history. See OPEN-WEBUI-LICENSE.txt.
+- NYX-Llama-Chat 16ec0bcf, ui/apps/chat/cli/nyx_dataset/diagnostics.py, contributes the original canonical_text, canonical_method and method_content_hashes in training_text.py. See NYX-LICENSE.txt.
+
+The selector receives the original prompt alone. The private inference copy retains the original user role with a separate attached_files section. Method files remain in the assistant prefill only. Both count against the rendered budget. This covers text supplied by Studio, not binary media or proof of completeness of upstream extraction. The source wrappers are formatting, not a security boundary. Staging copies both notices into the isolated backend package.

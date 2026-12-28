@@ -29,7 +29,41 @@ export function originalPrompt(raw: unknown): string {
   return prompt;
 }
 
-export function compose(input: unknown, conversation: unknown, original: string): string {
+type Doc = {name:string; text:string};
+type Snapshot = {prompt:string; users:{original:string; rendered:string; files:Doc[]}[]};
+
+// Snapshot Studio's own serialization before any await. Never read a path from a message.
+export function capture<T>(raw: readonly T[], parts: (m:T)=>string[], bodyText:(s:string)=>string): Snapshot {
+  if (!raw.length || record(raw.at(-1)).role !== "user") throw new Error("Expected a user turn.");
+  const users = raw.filter(m => record(m).role === "user").map(m => {
+    const item = record(m);
+    const original = text(item.content);
+    const attachments = item.attachments ?? [];
+    if (!Array.isArray(attachments)) throw new Error("Invalid attachments.");
+    const visible = parts(m);
+    if (attachments.length && (visible.length !== attachments.length + 1 || visible[0] !== original))
+      throw new Error("Studio excluded a message part.");
+    const files = attachments.map((value,index) => {
+      const file = record(value);
+      const status = file.status == null ? undefined : record(file.status);
+      if ((status && status.type !== "complete") || file.truncated || typeof file.name !== "string")
+        throw new Error("Incomplete attachment.");
+      const rawText = text(file.content);
+      if (file.mcpToolOnly || visible[index+1] !== rawText)
+        throw new Error("Studio excluded attachment content.");
+      const body = bodyText(rawText);
+      if (!body.trim()) throw new Error("Missing attachment text.");
+      return {name:file.name, text:body};
+    });
+    return {original, rendered:visible.join("\n"), files};
+  });
+  const prompt = users.at(-1)!.original;
+  if (!prompt.trim()) throw new Error("Empty prompt.");
+  return {prompt, users};
+}
+
+export function compose(input: unknown, conversation: unknown, snapshot: string | Snapshot): string {
+  const original = typeof snapshot === "string" ? snapshot : snapshot.prompt;
   const p = record(input);
   if (p.model !== "Prometheus" || typeof conversation !== "string" || !conversation.trim()
       || (p.thread_id != null && p.thread_id !== conversation))
@@ -47,6 +81,15 @@ export function compose(input: unknown, conversation: unknown, original: string)
       throw new Error("NYX cannot replay tool history through the text route.");
     return {role:m.role, content:text(m.content)};
   });
+  if (typeof snapshot !== "string" && snapshot.users.some(u => u.files.length)) {
+    const users = messages.filter(m => m.role === "user");
+    if (users.length !== snapshot.users.length) throw new Error("Studio changed attachment history.");
+    snapshot.users.forEach((u, i) => {
+      const target = users[i]!;
+      if (target.content !== u.rendered) throw new Error("Studio changed attachment content.");
+      if (u.files.length) Object.assign(target, {content:u.original, files:u.files});
+    });
+  }
   const last = messages[messages.length - 1]!;
   if (last.role !== "user" || last.content.trim() !== original.trim())
     throw new Error("Studio changed the user prompt before NYX routing.");

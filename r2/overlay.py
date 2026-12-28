@@ -28,13 +28,13 @@ def once(text, old, new):
 
 def adapter(src):
     src = once(src, 'import { authFetch, getAuthSessionEpoch,',
-               'import { compose as nyxCompose, nyxReply, originalPrompt as nyxOriginal } from "./nyx-turn";\n'
+               'import { compose as nyxCompose, nyxReply, capture as nyxCapture } from "./nyx-turn";\nimport { attachmentBodyText as nyxFileText } from "../attachment-content";\n'
                'import { authFetch, getAuthSessionEpoch,')
     src = once(src, '      const authEpoch = getAuthSessionEpoch();',
                '''      const authEpoch = getAuthSessionEpoch();
       // Snapshot before awaits. Other Studio models retain their native path.
-      let nyxPrompt: string | undefined;
-      try { nyxPrompt = nyxOriginal(rawMessages); } catch { /* Reject on NYX admission. */ }
+      let nyxPrompt: ReturnType<typeof nyxCapture> | undefined;
+      try { nyxPrompt = nyxCapture(rawMessages, collectTextParts, nyxFileText); } catch { /* Reject on NYX admission. */ }
       let nyxStarted = false;''')
     src = once(src, '            if (generationDecision === "pending") {',
                '''            let nyxBody: string | undefined;
@@ -75,7 +75,8 @@ _nyx_install(app, **_nyx_json.loads(_nyx_profile.read_text(encoding="utf-8-sig")
     if helper.exists() or package.exists():
         raise ValueError("Overlay destination already in use")
     package.mkdir()
-    for name in ("__init__.py", "mount.py", "studio.py", "catalog.py", "turn.py", "stream.py"):
+    for name in ("__init__.py", "mount.py", "studio.py", "catalog.py", "turn.py", "stream.py",
+                 "sources.py", "training_text.py", "OPEN-WEBUI-LICENSE.txt", "NYX-LICENSE.txt"):
         shutil.copyfile(HERE / name, package / name)
     shutil.copyfile(HERE / helper.name, helper)
     front.write_bytes(ts.encode())

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from .training_text import canonical_method, method_content_hashes
 from .turn import Blocked, Method, catalog_hash, digest, checkpoint_selector
 
 
@@ -16,15 +17,6 @@ def _unique(pairs):
 
 def decode(raw):
     return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
-
-
-def document(value):
-    # NYX 16ec0bcf nyx_dataset.diagnostics.canonical_method
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    if not isinstance(value, str):
-        raise Blocked("invalid training document")
-    return value.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
 
 
 def load_catalog(scoring, inventory, metrics):
@@ -43,8 +35,10 @@ def load_catalog(scoring, inventory, metrics):
             row = entries[key]
             if not isinstance(row, dict) or set(row) != {"domain", "subdomain", "path", "sha256"}:
                 raise Blocked("invalid method inventory")
-            methods.append(Method(key, document=document(docs[key]), **row))
-        hashes = {m.id: digest(m.document.encode()) for m in methods}
+            if not isinstance(docs[key], (dict, list, str)):
+                raise Blocked("invalid training document")
+            methods.append(Method(key, document=canonical_method(docs[key]), **row))
+        hashes = method_content_hashes(docs)
         if hashes != metrics["dataset"]["method_content_hashes"]:
             raise Blocked("checkpoint scoring documents differ")
         return tuple(methods)

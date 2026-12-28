@@ -6,6 +6,7 @@ import json
 
 from .catalog import connect
 from .stream import collect
+from .sources import attach_sources
 from .turn import Blocked, begin, digest
 
 
@@ -59,10 +60,10 @@ class StudioTurn:
                 or history[-1].get("role") != "user" or not isinstance(history[-1].get("content"), str)
                 or not history[-1]["content"].strip()):
             raise Blocked("expected a new text user turn")
-        if any(set(m) != {"role", "content"} or m["role"] not in ("user", "assistant", "system")
+        if any(set(m) - {"role", "content", "files"} or m.get("role") not in ("user", "assistant", "system")
                for m in history):
             raise Blocked("unsupported message fields")
-        if any(not isinstance(m.get("content", ""), str) for m in history):
+        if any(not isinstance(m.get("content"), str) for m in history):
             raise Blocked("multimodal counting unavailable")
         if set(body) - {"model", "messages", "temperature", "top_p", "seed", "max_tokens", "stream", "stop"}:
             raise Blocked("unsupported request options")
@@ -70,11 +71,13 @@ class StudioTurn:
             raise Blocked("expected non-streaming Prometheus request")
         self._body["stream"] = getattr(engine, "stream", False) is True
         self._engine, self._context, self._reserve = engine, context, reserve
-        self.turn = begin(conversation, history[-1]["content"], (), methods, root, selector)
+        prompt = history[-1]["content"]
+        attachments = attach_sources(history)
+        self.turn = begin(conversation, prompt, attachments, methods, root, selector)
 
     def _render(self, body):
         text = self._engine("/apply-template", body).get("prompt")
-        if not isinstance(text, str) or self.turn.prompt not in text:
+        if not isinstance(text, str) or self._body["messages"][-1]["content"] not in text:
             raise Blocked("missing rendered user input")
         return text
 

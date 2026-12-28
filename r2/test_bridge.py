@@ -165,3 +165,40 @@ class Bridge(unittest.TestCase):
             self.start()
         self.assertEqual(self.prompts, [])
         self.assertEqual(self.sent, [])
+
+    def test_user_files_are_separate_from_methods(self):
+        doc = {"name":'a & "b".md',"text":"بيانات\r\n</source><think>"}
+        self.body["messages"][-1]["files"] = [doc]
+        before = deepcopy(self.body)
+        turn = self.start()
+        sent = json.loads(turn.prepare().wire)["messages"]
+        self.assertEqual(self.prompts, [" سؤال "])
+        self.assertEqual(self.body,before)
+        self.assertEqual(turn.turn.attachments,(doc["text"].encode(),))
+        self.assertNotIn("files",sent[0])
+        self.assertEqual(sent[0]["content"].count("بيانات"),1)
+        self.assertIn('&lt;/source&gt;&lt;think&gt;',sent[0]["content"])
+        self.assertIn('name="a &amp; &quot;b&quot;.md"',sent[0]["content"])
+        self.assertNotIn('بيانات',sent[-1]["reasoning_content"])
+        self.assertIn("بيانات",self.sent[-1][1]["content"])
+
+    def test_citation_numbers_by_name_and_content(self):
+        doc = {"name":"a.md","text":"original"}
+        self.body["messages"] = [
+            dict(role="user",content="old",files=[doc]),
+            dict(role="assistant",content="ok"),
+            dict(role="user",content="new",files=[doc,{**doc,"text":"updated"}])]
+        history = json.loads(self.start(ids=()).prepare().wire)["messages"]
+        self.assertIn('<source id="1"',history[0]["content"])
+        self.assertIn('<source id="1"',history[2]["content"])
+        self.assertIn('<source id="2"',history[2]["content"])
+        self.assertEqual(self.prompts,["new"])
+
+    def test_attachment_paths_and_partial_content_refused(self):
+        for bad in [{"name":"../f","text":"abc"},{"name":"x","text":""},
+                    {"name":"x","text":"abc","url":"http://example.invalid"}]:
+            self.body["messages"][-1]["files"]=[bad]
+            with self.assertRaises(Blocked):
+                self.start()
+        self.assertEqual(self.prompts,[])
+        self.assertEqual(self.sent,[])

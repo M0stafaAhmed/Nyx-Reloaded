@@ -51,3 +51,37 @@ test("no server error body, reasoning or partial generation reaches autosave", a
   await assert.rejects(run(async()=>response("a<think>secret")));
   await assert.rejects(run(async()=>Response.json({model:"Prometheus",choices:[{finish_reason:"length"}]})));
 });
+
+import {capture} from "./nyx-turn.ts";
+
+test("extract once and align attachments to their original user turns", () => {
+  const user = {role:"user",content:[{type:"text",text:prompt}],attachments:[
+    {name:"one.md",status:{type:"complete"},content:[{type:"text",text:"[doc] body"}]}]};
+  const raw = [user,{role:"assistant",content:"ok"},{role:"user",content:"next"}];
+  const snapshot = capture(raw,m=>m===user?[prompt,"[doc] body"]:["next"],s=>s.slice(6));
+  const wire = {...request,messages:[{role:"user",content:prompt+"\n[doc] body"},...raw.slice(1)]};
+  const before = structuredClone(wire);
+  const input = JSON.parse(compose(wire,"c",snapshot)).request.messages;
+  assert.deepEqual(input[0],{role:"user",content:prompt,files:[{name:"one.md",text:"body"}]});
+  assert.deepEqual(input[2],{role:"user",content:"next"});
+  assert.deepEqual(wire,before);
+  wire.messages[0].content = prompt+"\n[doc] changed";
+  assert.throws(()=>compose(wire,"c",snapshot));
+  wire.messages.shift();
+  assert.throws(()=>compose(wire,"c",snapshot));
+});
+
+test("reject partial, missing or non-text attachment data", () => {
+  for (const file of [{truncated:true},{status:{type:"running"}},{content:[]},
+    {content:[{type:"image",image:"data:"}]}]) {
+    const user = {role:"user",content:prompt,attachments:[{name:"x",content:"hello",...file}]};
+    assert.throws(()=>capture([user],()=>[prompt],s=>s));
+  }
+});
+
+test("never restore Studio tool-only data from the raw transcript", () => {
+  const msg = {role:"user",content:"question",attachments:[
+    {name:"private",mcpToolOnly:true,content:"secret"}]};
+  assert.throws(()=>capture([msg],()=>["question"],s=>s));
+  assert.throws(()=>capture([msg],()=>["question","secret"],s=>s));
+});
