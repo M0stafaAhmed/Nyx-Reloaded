@@ -1,14 +1,15 @@
 # R2 · Cognitive path in progress
 
-This branch contains an opt-in backend adapter. The original NYX installation, Studio reference, default chat route and frontend remain unchanged. R3 and R4 follow R2. Product validation with Prometheus stays in R5.
+This branch builds an isolated Studio copy with a composer hook and an authenticated backend route. The original NYX and Studio checkouts remain unchanged. R3 and R4 follow R2. Product validation with Prometheus stays in R5.
 
 ## Isolated checks
 
-From the repository root use Python 3.10+ with FastAPI and its compatible test client (httpx in the tested environment).
+From the repository root use Python 3.12+, Node 24, Git and FastAPI and its compatible test client (httpx in the tested environment).
 
 ~~~powershell
 python -m unittest discover -s r1 -v
 python -m unittest discover -s r2 -v
+node --test r2/nyx-turn.test.mjs
 ~~~
 
 The tests use a temporary HTTP server on loopback, a FastAPI test application and fixture selectors. No downloaded model or personal prompt is required. The CPU selector additionally requires the NYX PyTorch and Transformers environment. No threshold is inferred from training accuracy.
@@ -22,19 +23,18 @@ The tests use a temporary HTTP server on loopback, a FastAPI test application an
 
 ## Studio integration boundary
 
-For a separate loopback-only Studio build, put the Reloaded root on the backend Python path. Call the following from backend startup after app construction with trusted settings. Keep the route disabled on shared or tunneled instances.
+Build from the pinned Git tree in a new, disposable sibling directory. The command exports committed files only. It rejects a changed tree or hook, an existing target or a target under the reference or Reloaded repository. No switch, push or original checkout edits are needed.
 
-~~~python
-from r2.mount import install
-install(app, owner=studio_owner_subject, scoring=scoring, inventory=inventory,
-        checkpoint=checkpoint, policy=policy, root=method_root, port=55547,
-        context=active_context_tokens, reserve=reserved_tool_tokens)
+~~~powershell
+python -m r2.overlay ..\Nyx-Reloaded-unslothAI ..\Nyx-R2-isolated
 ~~~
 
-The optional POST /api/nyx/r2/chat/completions uses Studio's get_current_subject dependency and checks the configured owner. It admits one concurrent request per mount per process. Send a conversation string and request object containing model Prometheus, plain text messages, max_tokens and stream false. The caller owns history. No user-provided paths or endpoint overrides are accepted. Remove the mount and restart the isolated app to roll back.
+The generated source still needs Studio's own frontend build and backend setup. Use a separate profile, loopback-only listener and test ports. Do not expose this build through a tunnel. Set NYX_R2_PROFILE in the isolated backend process to an absolute local JSON file with keys owner (Studio subject), scoring, inventory, checkpoint, policy, root (absolute paths), context (actual token capacity), reserve (tool tokens), port (loopback llama.cpp port) and optionally engine_stream (boolean). Keep the profile outside Git. Missing configuration stops this build. Roll back by closing the isolated copy.
 
-For each new user message StudioTurn.open selects once. The host can pass completed call/result pairs to the same instance for a continuation. The HTTP route only accepts new text turns. It does not dispatch tools. The adapter checks the baseline render, verifies a single open method block, counts rendered tokens through /tokenize including special tokens, and sends the same checked body to /v1/chat/completions. The render endpoint is a proxy for actual model input. Only a completed assistant text field is returned. Direct whole-file echoes and literal think tags are rejected. This cannot guarantee detection of partial disclosures.
+The reviewed chat-adapter.ts captures the unmodified text before awaits. Only a local model with exact ID Prometheus selects the new route. Other models retain Studio's original dispatch. Turn tools off and set a positive output limit. The hook checks the thread, original user text and session, disables durable dispatch for this turn and rejects replay. The authenticated POST /api/nyx/r2/chat/completions gets only allowlisted text and sampling fields. Only one active request is allowed per mount per process.
 
-## Remaining work
+The backend renders the baseline and checks placement, counts tokens using /tokenize, then sends the same body to /v1/chat/completions. With engine_stream enabled it collects text deltas until stop and DONE, ignoring structured reasoning. The UI receives one checked answer through the existing Studio chunk consumer. Partial display is deliberately withheld. Cancelling the UI discards late replies but may leave generation running to completion. No guarantee of detecting partial method disclosures.
 
-Connect the composer in the isolated UI, verify the actual operator policy and original checkpoint format, and integrate attachment handling, streaming and persisted history. The reference Studio app has not been started here. Actual rendering, template identity, GPU behavior, visible output and saved history need integrated evidence. Keep unsupported routes disabled and do not substitute a different injection position.
+## Evidence and limits
+
+The two input blobs were checked against Studio 9ccda129. The overlay was tested against those two files in staging. The tests cross the TypeScript and Python boundary using a FastAPI test client, synthetic selector and engine, and simulate a JSON transcript round trip. A separate HTTP fixture covers ordinary and streamed model responses. The full Studio checkout, frontend build, actual owner profile, checkpoint, attachment support and SQLite persistence remain unverified. No real Prometheus outcome is inferred from these checks.

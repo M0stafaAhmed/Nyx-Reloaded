@@ -11,13 +11,13 @@ from .turn import Blocked
 
 
 def install(app, *, scoring, inventory, checkpoint, policy, root, context, reserve,
-            port=55547, owner):
+            port=55547, owner, engine_stream=False):
     from auth.authentication import get_current_subject
 
     def factory(conversation, body):
         return StudioTurn.open(conversation, body, scoring=scoring, inventory=inventory,
                                checkpoint=checkpoint, policy=policy, root=root,
-                               context=context, reserve=reserve, engine=LocalEngine(port))
+                               context=context, reserve=reserve, engine=LocalEngine(port, stream=engine_stream))
     mount(app, get_current_subject, owner, factory)
 
 

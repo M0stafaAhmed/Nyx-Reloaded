@@ -94,8 +94,14 @@ class Bridge(unittest.TestCase):
             def do_POST(self):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(fake(self.path, data)).encode())
+                output = fake(self.path, data)
+                if self.path.endswith("completions") and data.get("stream"):
+                    self.send_header("Content-Type","text/event-stream; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{"content":"OK","reasoning_content":"secret"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+                else:
+                    self.end_headers()
+                    self.wfile.write(json.dumps(output).encode())
         with HTTPServer(("127.0.0.1", 0), Server) as server:
             thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
             thread.start()
@@ -108,6 +114,10 @@ class Bridge(unittest.TestCase):
                 self.assertEqual(self.sent[2][0],"/tokenize")
                 self.assertTrue(self.sent[2][1]["add_special"])
                 self.assertIn("طريقة A\r\n\n\nطريقة B\r\n",self.sent[2][1]["content"])
+                streamed = self.start(LocalEngine(server.server_port, stream=True)).complete()
+                self.assertEqual(streamed, answer)
+                self.assertTrue(self.sent[-1][1]["stream"])
+                self.assertEqual(self.sent[-1][1],self.sent[-3][1])
             finally:
                 server.shutdown()
                 thread.join()

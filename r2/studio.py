@@ -5,11 +5,13 @@ from http.client import HTTPConnection, HTTPException
 import json
 
 from .catalog import connect
+from .stream import collect
 from .turn import Blocked, begin, digest
 
 
 class LocalEngine:
-    def __init__(self, port=55547):
+    def __init__(self, port=55547, *, stream=False):
+        self.stream = stream
         self.port = port
 
     def __call__(self, route, body):
@@ -19,6 +21,10 @@ class LocalEngine:
             res = conn.getresponse()
             if res.status != 200:
                 raise Blocked(f"{route} HTTP {res.status}")
+            if route == "/v1/chat/completions" and body.get("stream"):
+                if res.headers.get_content_type() != "text/event-stream":
+                    raise Blocked("expected event stream")
+                return collect(iter(lambda: res.readline(8_000_001), b""))
             raw = res.read(8_000_001)
             if len(raw) > 8_000_000:
                 raise Blocked("engine response too large")
@@ -62,7 +68,7 @@ class StudioTurn:
             raise Blocked("unsupported request options")
         if body.get("model") != "Prometheus" or body.get("stream", False):
             raise Blocked("expected non-streaming Prometheus request")
-        self._body["stream"] = False
+        self._body["stream"] = getattr(engine, "stream", False) is True
         self._engine, self._context, self._reserve = engine, context, reserve
         self.turn = begin(conversation, history[-1]["content"], (), methods, root, selector)
 
