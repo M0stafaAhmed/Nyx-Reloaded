@@ -1,0 +1,129 @@
+"""Turn-scoped, non-streaming Studio-compatible chat adapter for local llama.cpp."""
+from copy import deepcopy
+from dataclasses import dataclass, field
+from http.client import HTTPConnection, HTTPException
+import json
+
+from .catalog import connect
+from .turn import Blocked, begin, digest
+
+
+class LocalEngine:
+    def __init__(self, port=55547):
+        self.port = port
+
+    def __call__(self, route, body):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=240)
+        try:
+            conn.request("POST", route, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            res = conn.getresponse()
+            if res.status != 200:
+                raise Blocked(f"{route} HTTP {res.status}")
+            raw = res.read(8_000_001)
+            if len(raw) > 8_000_000:
+                raise Blocked("engine response too large")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise Blocked("unexpected response")
+            return data
+        except (OSError, HTTPException, ValueError) as exc:
+            raise Blocked(f"{route} unavailable") from exc
+        finally:
+            conn.close()
+
+
+@dataclass(frozen=True)
+class Prepared:
+    wire: bytes = field(repr=False)
+    tokens: int
+    render_sha256: str
+
+
+class StudioTurn:
+    @classmethod
+    def open(cls, conversation, body, *, scoring, inventory, checkpoint, policy, root,
+             engine, context, reserve):
+        methods, selector = connect(scoring, inventory, checkpoint, policy)
+        return cls(conversation, body, methods, selector, root, engine, context, reserve)
+
+    def __init__(self, conversation, body, methods, selector, root, engine, context, reserve):
+        self._body = deepcopy(body)
+        history = self._body.get("messages")
+        if (not isinstance(history, list) or not history or not all(isinstance(m, dict) for m in history)
+                or history[-1].get("role") != "user" or not isinstance(history[-1].get("content"), str)
+                or not history[-1]["content"].strip()):
+            raise Blocked("expected a new text user turn")
+        if any(set(m) != {"role", "content"} or m["role"] not in ("user", "assistant", "system")
+               for m in history):
+            raise Blocked("unsupported message fields")
+        if any(not isinstance(m.get("content", ""), str) for m in history):
+            raise Blocked("multimodal counting unavailable")
+        if set(body) - {"model", "messages", "temperature", "top_p", "seed", "max_tokens", "stream", "stop"}:
+            raise Blocked("unsupported request options")
+        if body.get("model") != "Prometheus" or body.get("stream", False):
+            raise Blocked("expected non-streaming Prometheus request")
+        self._body["stream"] = False
+        self._engine, self._context, self._reserve = engine, context, reserve
+        self.turn = begin(conversation, history[-1]["content"], (), methods, root, selector)
+
+    def _render(self, body):
+        text = self._engine("/apply-template", body).get("prompt")
+        if not isinstance(text, str) or self.turn.prompt not in text:
+            raise Blocked("missing rendered user input")
+        return text
+
+    def prepare(self, exchanges=()):
+        body = deepcopy(self._body)
+        for call, result in deepcopy(tuple(exchanges)):
+            if (call.get("role") != "assistant" or result.get("role") != "tool"
+                    or not isinstance(result.get("content"), str)
+                    or not result.get("tool_call_id") or len(call.get("tool_calls", [])) != 1
+                    or call["tool_calls"][0].get("id") != result["tool_call_id"]):
+                raise Blocked("unmatched tool exchange")
+            body["messages"].extend([call, result])
+        rendered = None
+        token_count = None
+
+        def measure(**parts):
+            nonlocal rendered, token_count
+            rendered = self._render(body)
+            if parts["methods"]:
+                prefix = rendered.rstrip().removesuffix("<think>").rstrip()
+                content = "\n\n".join(parts["methods"])
+                if any(m in rendered for m in parts["methods"]):
+                    raise Blocked("method content already present")
+                body["messages"].append({"role": "assistant", "content": "", "reasoning_content": content})
+                body.update(continue_final_message=True, add_generation_prompt=False)
+                rendered = self._render(body)
+                if not rendered.startswith(prefix):
+                    raise Blocked("template changed prior messages")
+                suffix = rendered[len(prefix):].lstrip()
+                if (not suffix.startswith("<think>") or suffix[7:].strip() != content.strip()
+                        or rendered.count(content) != 1 or content not in suffix):
+                    raise Blocked("template did not preserve a single open method block")
+            tokens = self._engine("/tokenize", {"model": body["model"], "content": rendered,
+                                               "add_special": True, "parse_special": True}).get("tokens")
+            if not isinstance(tokens, list) or any(type(n) is not int for n in tokens):
+                raise Blocked("invalid tokenizer response")
+            token_count = len(tokens)
+            return token_count
+
+        self.turn.prepare(exchanges, measure, context=self._context,
+                          generation=body.get("max_tokens"), tools=self._reserve)
+        return Prepared(json.dumps(body).encode(), token_count, digest(rendered.encode()))
+
+    def complete(self, exchanges=()):
+        request = self.prepare(exchanges)
+        response = self._engine("/v1/chat/completions", json.loads(request.wire))
+        try:
+            choice, = response["choices"]
+            message = choice["message"]
+            text = message["content"]
+            if (choice["finish_reason"] != "stop" or message.get("role") != "assistant"
+                    or not isinstance(text, str) or not text.strip() or message.get("tool_calls")
+                    or "<think>" in text.lower() or "</think>" in text.lower()
+                    or any(m.strip() in text for m in self.turn.files)):
+                raise Blocked("unsafe or incomplete visible answer")
+        except (AttributeError, ValueError, KeyError, TypeError) as exc:
+            raise Blocked("invalid completion") from exc
+        return {"role": "assistant", "content": text}

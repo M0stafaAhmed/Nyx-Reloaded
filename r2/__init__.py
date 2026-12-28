@@ -1,0 +1,1 @@
+"""NYX Reloaded cognitive path."""

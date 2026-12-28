@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from dataclasses import replace
-from turn import catalog_hash, Blocked, Method, Decision, begin, digest, checkpoint_selector
+from r2.turn import catalog_hash, Blocked, Method, Decision, begin, digest, checkpoint_selector
 
 
 class Tests(unittest.TestCase):

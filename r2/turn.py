@@ -110,16 +110,18 @@ def begin(conversation, prompt, attachments, methods, root, select):
     return Turn(conversation, prompt, attachments, decision, selected, files)
 
 
-def checkpoint_selector(directory):
+def checkpoint_selector(directory, policy=None):
     """Local, CPU-only adapter for a trusted checkpoint with explicit routing metadata."""
     folder = Path(directory)
 
     def select(prompt, methods, identity):
-        config = json.loads((folder / "routing.json").read_text(encoding="utf-8"))
+        config = policy if policy is not None else json.loads((folder / "routing.json").read_text(encoding="utf-8"))
         threshold = config.get("threshold")
         if (config.get("catalog_sha256") != identity or config.get("score") != "raw_logit"
                 or type(threshold) not in (int, float) or not math.isfinite(threshold)):
             raise Blocked("unverified catalog or scoring policy")
+        if any(type(config.get(k)) is not int or config[k] < 1 for k in ("max_methods", "max_domains")):
+            raise Blocked("missing selection limits")
         # Require a single pinned weights file and tokenizer/config inventory.
         inventory = config.get("files")
         if not isinstance(inventory, dict) or not {"model.safetensors", "config.json",
@@ -152,5 +154,18 @@ def checkpoint_selector(directory):
                     raise Blocked("invalid score")
                 if score >= threshold:
                     ranked.append((-score, method.id))
-        return Decision(identity, tuple(i for _, i in sorted(ranked)))
+        return limited_decision(methods, identity, ranked, config)
     return select
+
+def limited_decision(methods, identity, ranked, config):
+    domains = {m.id: m.domain for m in methods}
+    selected, seen = [], set()
+    for _, key in sorted(ranked):
+        domain = domains[key]
+        if domain not in seen and len(seen) >= config["max_domains"]:
+            continue
+        selected.append(key)
+        seen.add(domain)
+        if len(selected) == config["max_methods"]:
+            break
+    return Decision(identity, tuple(selected))
