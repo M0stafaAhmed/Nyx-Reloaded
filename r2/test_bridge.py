@@ -29,7 +29,7 @@ class Bridge(unittest.TestCase):
         self.metrics = {"dataset": {"method_content_hashes": {
             "A": digest(b"x\ny"), "B": digest(b'{"a":2,"z":1}')}},
             "data_hashes": {"methods.json": digest(self.docs.read_bytes())},
-            "provenance": {"selection_policy": {"threshold":"unknown","max_domains":1,"max_methods":2}}}
+            "provenance": {"selection_policy": {"threshold":0.3,"max_domains":1,"max_methods":2}}}
         self.methods = load_catalog(self.docs, self.inv, self.metrics)
         self.body = dict(model="Prometheus", messages=[dict(role="user", content=" سؤال ")], max_tokens=4)
         self.sent, self.prompts = [], []
@@ -50,11 +50,11 @@ class Bridge(unittest.TestCase):
 
     def test_policy(self):
         checkpoint = self.root / "ckpt"
-        checkpoint.mkdir()
+        checkpoint.mkdir(exist_ok=True)
         raw = json.dumps(self.metrics).encode()
         (checkpoint / "metrics.json").write_bytes(raw)
         cfg = dict(files={"metrics.json":digest(raw)}, catalog_sha256=catalog_hash(self.methods),
-                   threshold=1.2, max_domains=1, max_methods=2)
+                   threshold=0.3, max_domains=1, max_methods=2)
         policy = self.root / "reviewed.json"
         policy.write_text(json.dumps(cfg))
         methods, selector = connect(self.docs, self.inv, checkpoint, policy)
@@ -205,7 +205,7 @@ class Bridge(unittest.TestCase):
 
     def make_profile(self):
         checkpoint = self.root / "export"
-        checkpoint.mkdir()
+        checkpoint.mkdir(exist_ok=True)
         for filename in ("model.safetensors","config.json","tokenizer_config.json"):
             (checkpoint/filename).write_bytes(b"fixture")
         (checkpoint/"metrics.json").write_text(json.dumps(self.metrics))
@@ -228,6 +228,7 @@ class Bridge(unittest.TestCase):
             return {f:f.read_bytes() for f in self.root.rglob("*") if f.is_file()}
         before = snapshot()
         self.assertEqual(check(profile)["port"],55547)
+        self.assertTrue(check(profile)["policy_verified"])
         self.assertEqual(snapshot(),before)
         (self.root/"B.md").write_text("changed")
         with self.assertRaisesRegex(Blocked,"changed method: B"):
@@ -256,3 +257,26 @@ class Bridge(unittest.TestCase):
         policy.write_text(json.dumps(config))
         with self.assertRaisesRegex(Blocked,"scoring policy"):
             check(profile)
+
+    def test_unverified_policy_never_constructs_selector(self):
+        from unittest.mock import patch
+        from r2.profile_check import check
+        recorded = self.metrics["provenance"]["selection_policy"]
+        cases = [{}, {"selection_policy": {"threshold": 0.3}}]
+        cases.extend({"selection_policy": {**recorded, key: "unknown"}} for key in recorded)
+        for provenance in cases:
+            with self.subTest(provenance=provenance), patch("r2.catalog.checkpoint_selector") as factory:
+                self.metrics["provenance"] = provenance
+                profile = self.make_profile()
+                before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+                self.assertFalse(check(profile)["policy_verified"])
+                with self.assertRaisesRegex(Blocked, "unverified routing policy"):
+                    connect(self.docs, self.inv, self.root/"export", self.root/"policy.json")
+                factory.assert_not_called()
+                self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_invalid_recorded_limit(self):
+        self.metrics["provenance"]["selection_policy"]["max_domains"] = True
+        self.make_profile()
+        with self.assertRaises(Blocked):
+            connect(self.docs, self.inv, self.root/"export", self.root/"policy.json")

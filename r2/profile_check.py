@@ -58,5 +58,5 @@ if __name__ == "__main__":
     else:
         print(
             "PASS WITH UNVERIFIED POLICY: profile, method files and checkpoint digests agree, "
-            "but checkpoint metrics.json lacks provenance.selection_policy; threshold and limits are not verified against the training record. Model not executed."
+            "but recorded selection_policy values are missing or unknown. Live routing disabled. Model not executed."
         )

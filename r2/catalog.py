@@ -1,5 +1,6 @@
 """Join NYX training documents with a trusted, separate file inventory."""
 import json
+import math
 from pathlib import Path
 
 from .training_text import canonical_method, method_content_hashes
@@ -58,23 +59,37 @@ def binding(scoring, inventory, checkpoint, policy):
         methods = load_catalog(scoring, inventory, metrics)
         if catalog_hash(methods) != config["catalog_sha256"]:
             raise Blocked("stale file inventory")
-        recorded = metrics.get("provenance", {}).get("selection_policy")
-        policy_verified = isinstance(recorded, dict) and all(
-            key in recorded for key in ("threshold", "max_methods", "max_domains")
-        )
-        if policy_verified:
-            for key in ("threshold", "max_methods", "max_domains"):
-                if recorded[key] != "unknown" and recorded[key] != config[key]:
-                    raise Blocked("policy conflicts with checkpoint")
+        provenance = metrics.get("provenance", {})
+        if not isinstance(provenance, dict):
+            raise Blocked("invalid checkpoint provenance")
+        recorded = provenance.get("selection_policy", {})
+        if not isinstance(recorded, dict):
+            raise Blocked("invalid recorded routing policy")
+        policy_verified = True
+        for key in ("threshold", "max_methods", "max_domains"):
+            value = recorded.get(key, "unknown")
+            if value == "unknown":
+                policy_verified = False
+                continue
+            if key == "threshold":
+                valid = type(value) in (int, float) and math.isfinite(value)
+            else:
+                valid = type(value) is int and value > 0
+            if not valid:
+                raise Blocked("invalid recorded routing policy")
+            if key not in config:
+                raise Blocked("missing scoring policy field: " + key)
+            if value != config[key]:
+                raise Blocked("policy conflicts with checkpoint")
         config["policy_verified"] = policy_verified
         return methods, config
-    except (KeyError, TypeError, OSError, ValueError) as exc:
+    except (KeyError, TypeError, OSError, ValueError, OverflowError) as exc:
         raise Blocked("routing configuration unavailable") from exc
 
 def connect(scoring, inventory, checkpoint, policy):
     methods, config = binding(scoring, inventory, checkpoint, policy)
     if not config["policy_verified"]:
-        raise Blocked("unverified routing policy — checkpoint metrics.json lacks provenance.selection_policy")
+        raise Blocked("unverified routing policy — missing or unknown selection_policy values")
     selector = checkpoint_selector(checkpoint, config)
     selector.policy_verified = config["policy_verified"]
     return methods, selector
