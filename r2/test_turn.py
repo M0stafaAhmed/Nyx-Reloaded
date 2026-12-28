@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from dataclasses import replace
-from r2.turn import catalog_hash, Blocked, Method, Decision, begin, digest, checkpoint_selector
+from r2.turn import Blocked, Method, begin, digest
+from r2.fixtures import Fixture
 
 
 class Tests(unittest.TestCase):
@@ -16,13 +17,13 @@ class Tests(unittest.TestCase):
         self.method = Method("A", "D", "S", "score me", "A.md", digest(self.raw))
         self.calls = []
 
-    def select(self, prompt, methods, identity):
+    def select(self, prompt):
         self.calls.append(prompt)
-        return Decision(identity, ("A",))
+        return ("A",)
 
     def start(self, select=None, methods=None):
         return begin("chat", "  سؤال\n", [b"file"], methods or [self.method],
-                     self.root, select or self.select)
+                     self.root, select or Fixture(self.select))
 
     def test_turn(self):
         t = self.start()
@@ -41,11 +42,10 @@ class Tests(unittest.TestCase):
             self.start().prepare([], lambda **kw: 13, context=20, generation=5, tools=3)
 
     def test_empty(self):
-        self.assertEqual(self.start(lambda p,m,h: Decision(h, ())).files, ())
+        self.assertEqual(self.start(Fixture()).files, ())
 
     def test_invalid(self):
-        for fn in [lambda *a: None, lambda *a: 1/0, lambda *a: Decision("old", ()),
-                   lambda p,m,h: Decision(h, ("A","A")), lambda p,m,h: Decision(h, ("Z",))]:
+        for fn in [Fixture(["A","A"]), Fixture(["Z"]), Fixture(catalog_sha256="old")]:
             with self.assertRaises(Blocked):
                 self.start(fn)
         with self.assertRaises(Blocked):
@@ -58,8 +58,3 @@ class Tests(unittest.TestCase):
         self.path.write_bytes(b"changed")
         with self.assertRaisesRegex(Blocked, "changed"):
             self.start()
-
-    def test_unknown_threshold(self):
-        (self.root/"routing.json").write_text('{"threshold":"unknown","score":"raw_logit","catalog_sha256":"%s"}' % catalog_hash([self.method]))
-        with self.assertRaisesRegex(Blocked, "scoring policy"):
-            self.start(checkpoint_selector(self.root))

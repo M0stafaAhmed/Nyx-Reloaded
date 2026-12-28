@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from http.client import HTTPConnection, HTTPException
 import json
 
-from .catalog import connect
 from .stream import collect
 from .sources import attach_sources
 from .turn import Blocked, begin, digest
@@ -47,12 +46,6 @@ class Prepared:
 
 
 class StudioTurn:
-    @classmethod
-    def open(cls, conversation, body, *, scoring, inventory, checkpoint, policy, root,
-             engine, context, reserve):
-        methods, selector = connect(scoring, inventory, checkpoint, policy)
-        return cls(conversation, body, methods, selector, root, engine, context, reserve)
-
     def __init__(self, conversation, body, methods, selector, root, engine, context, reserve):
         self._body = deepcopy(body)
         history = self._body.get("messages")
@@ -72,8 +65,14 @@ class StudioTurn:
         self._body["stream"] = getattr(engine, "stream", False) is True
         self._engine, self._context, self._reserve = engine, context, reserve
         prompt = history[-1]["content"]
+        prior = tuple((m["role"], m["content"]) for m in history[:-1]
+                      if m["role"] in ("user", "assistant"))
+        generation = body.get("max_tokens")
+        if type(generation) is not int or generation <= 0 or context <= reserve + generation:
+            raise Blocked("invalid generation budget")
         attachments = attach_sources(history)
-        self.turn = begin(conversation, prompt, attachments, methods, root, selector)
+        self.turn = begin(conversation, prompt, attachments, methods, root, selector,
+                          history=prior, input_budget=context - reserve - generation)
 
     def _render(self, body):
         text = self._engine("/apply-template", body).get("prompt")

@@ -64,10 +64,7 @@ def patch(staging):
 # NYX R2 isolated build. Read the local profile only during backend startup.
 from r2.profile_check import check as _nyx_check
 from r2.mount import install as _nyx_install
-_nyx_profile = Path(os.environ["NYX_R2_PROFILE"])
-if not _nyx_profile.is_absolute():
-    raise ValueError("NYX_R2_PROFILE must be absolute")
-_nyx_install(app, **_nyx_check(_nyx_profile))
+_nyx_install(app, **_nyx_check(os.environ.get("NYX_R2_PROFILE") or None))
 ''')
     compile(py, str(back), "exec")
     helper = front.with_name("nyx-turn.ts")
@@ -75,8 +72,8 @@ _nyx_install(app, **_nyx_check(_nyx_profile))
     if helper.exists() or package.exists():
         raise ValueError("Overlay destination already in use")
     package.mkdir()
-    for name in ("__init__.py", "mount.py", "studio.py", "catalog.py", "turn.py", "stream.py",
-                 "sources.py", "training_text.py", "profile_check.py", "OPEN-WEBUI-LICENSE.txt", "NYX-LICENSE.txt"):
+    for name in ("__init__.py", "mount.py", "studio.py", "decision.py", "turn.py", "stream.py",
+                 "sources.py", "profile_check.py", "OPEN-WEBUI-LICENSE.txt", "NYX-LICENSE.txt"):
         shutil.copyfile(HERE / name, package / name)
     shutil.copyfile(HERE / helper.name, helper)
     front.write_bytes(ts.encode())

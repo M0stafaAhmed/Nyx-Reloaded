@@ -60,7 +60,8 @@ def run(backend):
     from fastapi.testclient import TestClient
     from r2.mount import mount
     from r2.studio import StudioTurn
-    from r2.turn import Decision, Method, digest
+    from r2.turn import Method, digest
+    from r2.fixtures import Fixture
     from r2.test_composer import Composer
     case = Composer()
     backend = Path(backend).resolve(strict=True)
@@ -83,9 +84,9 @@ def run(backend):
         (root/"fixture.md").write_bytes(marker.encode())
         method = Method("A","D","S","doc","fixture.md",digest(marker.encode()))
         calls, sent = [], []
-        def select(text, methods, identity):
+        def select(text):
             calls.append(text)
-            return Decision(identity, ("A",) if len(calls)==1 else ())
+            return ("A",) if len(calls)==1 else ()
         def engine(route, body):
             if route == "/apply-template":
                 msgs = body["messages"]
@@ -98,7 +99,7 @@ def run(backend):
                 "role":"assistant","content":"OK","reasoning_content":"HIDDEN_DELTA_17"}}]}
         app = FastAPI()
         mount(app,lambda:"owner","owner",lambda cid,body: StudioTurn(
-            cid,body,[method],select,root,engine,128,8))
+            cid,body,[method],Fixture(select),root,engine,128,8))
         history = []
         def add(role, text):
             history.append(dict(id=str(len(history)+1),threadId="c",role=role,

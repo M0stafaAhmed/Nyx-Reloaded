@@ -6,9 +6,9 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 
-from r2.catalog import connect, load_catalog
+from r2.fixtures import Fixture
 from r2.studio import LocalEngine, StudioTurn
-from r2.turn import Blocked, Decision, digest, limited_decision, catalog_hash
+from r2.turn import Blocked, Method, digest
 
 
 class Bridge(unittest.TestCase):
@@ -16,54 +16,15 @@ class Bridge(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.docs = self.root / "methods.json"
-        self.docs.write_bytes(b'\xef\xbb\xbf{"B":{"z":1, "a":2},"A":"x\\r\\ny\\n"}')
-        self.inv = self.root / "files.json"
-        self.row = {}
+        self.methods = []
         for key in ("A", "B"):
             raw = ("طريقة " + key + "\r\n").encode()
             path = self.root / (key + ".md")
             path.write_bytes(raw)
-            self.row[key] = dict(domain=key, subdomain="S", path=path.name, sha256=digest(raw))
-        self.inv.write_text(json.dumps(self.row))
-        self.metrics = {"dataset": {"method_content_hashes": {
-            "A": digest(b"x\ny"), "B": digest(b'{"a":2,"z":1}')}},
-            "data_hashes": {"methods.json": digest(self.docs.read_bytes())},
-            "provenance": {"selection_policy": {"threshold":0.3,"max_domains":1,"max_methods":2}}}
-        self.methods = load_catalog(self.docs, self.inv, self.metrics)
+            self.methods.append(Method(key,key,"S",key,path.name,digest(raw)))
         self.body = dict(model="Prometheus", messages=[dict(role="user", content=" سؤال ")], max_tokens=4)
         self.sent, self.prompts = [], []
         self.fault = ""
-
-    def test_catalog(self):
-        self.assertEqual([m.document for m in self.methods], ["x\ny", '{"a":2,"z":1}'])
-        self.inv.write_text('{"A":1,"A":2}')
-        with self.assertRaisesRegex(Blocked, "duplicate"):
-            load_catalog(self.docs, self.inv, self.metrics)
-        self.inv.write_text(json.dumps(self.row))
-        self.metrics["dataset"]["method_content_hashes"]["B"] = "wrong"
-        with self.assertRaisesRegex(Blocked, "documents"):
-            load_catalog(self.docs, self.inv, self.metrics)
-        self.docs.write_bytes(self.docs.read_bytes()+b" ")
-        with self.assertRaisesRegex(Blocked, "drift"):
-            load_catalog(self.docs, self.inv, self.metrics)
-
-    def test_policy(self):
-        checkpoint = self.root / "ckpt"
-        checkpoint.mkdir(exist_ok=True)
-        raw = json.dumps(self.metrics).encode()
-        (checkpoint / "metrics.json").write_bytes(raw)
-        cfg = dict(files={"metrics.json":digest(raw)}, catalog_sha256=catalog_hash(self.methods),
-                   threshold=0.3, max_domains=1, max_methods=2)
-        policy = self.root / "reviewed.json"
-        policy.write_text(json.dumps(cfg))
-        methods, selector = connect(self.docs, self.inv, checkpoint, policy)
-        self.assertEqual(methods, self.methods)
-        self.assertEqual(limited_decision(methods,"id",[(-1.7,"A"),(-2,"B")],cfg).ids, ("B",))
-        cfg["max_domains"] = 2
-        policy.write_text(json.dumps(cfg))
-        with self.assertRaisesRegex(Blocked, "conflicts"):
-            connect(self.docs, self.inv, checkpoint, policy)
 
     def fake(self, route, body):
         self.sent.append((route, deepcopy(body)))
@@ -81,10 +42,10 @@ class Bridge(unittest.TestCase):
             role="assistant",content="OK",reasoning_content="private")} ]}
 
     def start(self, engine=None, ids=("A","B"), ctx=12):
-        def select(text, methods, identity):
+        def select(text):
             self.prompts.append(text)
-            return Decision(identity, ids)
-        return StudioTurn("session", self.body, self.methods, select, self.root, engine or self.fake, ctx, 1)
+            return ids
+        return StudioTurn("session", self.body, self.methods, Fixture(select), self.root, engine or self.fake, ctx, 1)
 
     def test_http_boundary(self):
         fake = self.fake
@@ -146,13 +107,6 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.sent[-1][1]["messages"],self.body["messages"])
         self.assertNotIn("continue_final_message", self.sent[-1][1])
 
-    def test_missing_reviewed_limits(self):
-        from r2.turn import checkpoint_selector
-        identity = catalog_hash(self.methods)
-        config = dict(catalog_sha256=identity, threshold=0.5, score="raw_logit")
-        with self.assertRaisesRegex(Blocked, "limits"):
-            checkpoint_selector(self.root, config)("prompt", self.methods, identity)
-
     def test_reject_overrides(self):
         for key, value in [("stream",True),("model","another"),("root","untrusted")]:
             backup = deepcopy(self.body)
@@ -202,81 +156,3 @@ class Bridge(unittest.TestCase):
                 self.start()
         self.assertEqual(self.prompts,[])
         self.assertEqual(self.sent,[])
-
-    def make_profile(self):
-        checkpoint = self.root / "export"
-        checkpoint.mkdir(exist_ok=True)
-        for filename in ("model.safetensors","config.json","tokenizer_config.json"):
-            (checkpoint/filename).write_bytes(b"fixture")
-        (checkpoint/"metrics.json").write_text(json.dumps(self.metrics))
-        policy = self.root / "policy.json"
-        policy.write_text(json.dumps(dict(
-            score="raw_logit", threshold=0.3, max_domains=1, max_methods=2,
-            files={p.name:digest(p.read_bytes()) for p in checkpoint.iterdir()},
-            catalog_sha256=catalog_hash(self.methods))))
-        profile = self.root / "profile.json"
-        profile.write_text(json.dumps(dict(
-            scoring=str(self.docs),inventory=str(self.inv),checkpoint=str(checkpoint),
-            policy=str(policy),root=str(self.root),context=256,reserve=8,
-            port=55547,owner="fixture")))
-        return profile
-
-    def test_profile_read_only(self):
-        from r2.profile_check import check
-        profile = self.make_profile()
-        def snapshot():
-            return {f:f.read_bytes() for f in self.root.rglob("*") if f.is_file()}
-        before = snapshot()
-        self.assertEqual(check(profile)["port"],55547)
-        self.assertTrue(check(profile)["policy_verified"])
-        self.assertEqual(snapshot(),before)
-        (self.root/"B.md").write_text("changed")
-        with self.assertRaisesRegex(Blocked,"changed method: B"):
-            check(profile)
-
-    def test_profile_mismatches(self):
-        from r2.profile_check import check
-        profile = self.make_profile()
-        raw = json.loads(profile.read_bytes())
-        for change in [dict(port=True),dict(reserve=256),dict(scoring="relative"),
-                       dict(engine_stream="false"),dict(unexpected=True)]:
-            profile.write_text(json.dumps({**raw,**change}))
-            with self.assertRaises(Blocked):
-                check(profile)
-        profile.write_text(json.dumps(raw))
-        (self.root/"export/model.safetensors").write_bytes(b"other")
-        with self.assertRaisesRegex(Blocked,"checkpoint file changed"):
-            check(profile)
-
-    def test_profile_no_implicit_threshold(self):
-        from r2.profile_check import check
-        profile = self.make_profile()
-        policy = self.root/"policy.json"
-        config = json.loads(policy.read_bytes())
-        config.pop("threshold")
-        policy.write_text(json.dumps(config))
-        with self.assertRaisesRegex(Blocked,"scoring policy"):
-            check(profile)
-
-    def test_unverified_policy_never_constructs_selector(self):
-        from unittest.mock import patch
-        from r2.profile_check import check
-        recorded = self.metrics["provenance"]["selection_policy"]
-        cases = [{}, {"selection_policy": {"threshold": 0.3}}]
-        cases.extend({"selection_policy": {**recorded, key: "unknown"}} for key in recorded)
-        for provenance in cases:
-            with self.subTest(provenance=provenance), patch("r2.catalog.checkpoint_selector") as factory:
-                self.metrics["provenance"] = provenance
-                profile = self.make_profile()
-                before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
-                self.assertFalse(check(profile)["policy_verified"])
-                with self.assertRaisesRegex(Blocked, "unverified routing policy"):
-                    connect(self.docs, self.inv, self.root/"export", self.root/"policy.json")
-                factory.assert_not_called()
-                self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
-
-    def test_invalid_recorded_limit(self):
-        self.metrics["provenance"]["selection_policy"]["max_domains"] = True
-        self.make_profile()
-        with self.assertRaises(Blocked):
-            connect(self.docs, self.inv, self.root/"export", self.root/"policy.json")

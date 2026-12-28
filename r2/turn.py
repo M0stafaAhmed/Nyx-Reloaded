@@ -4,12 +4,8 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 import json
-import math
+from .decision import Blocked, Decision, Halt, resolve
 import re
-
-
-class Blocked(Exception):
-    pass
 
 
 def digest(data):
@@ -21,15 +17,11 @@ class Method:
     id: str
     domain: str
     subdomain: str
-    document: str  # exact scoring document used by the decision checkpoint
+    title: str
     path: str
     sha256: str
-
-
-@dataclass(frozen=True)
-class Decision:
-    catalog_sha256: str
-    ids: tuple[str, ...]
+    scope: str = "unspecified"
+    token_cost: int = 0
 
 
 def catalog_hash(methods):
@@ -82,98 +74,29 @@ class Turn:
         return payload
 
 
-def begin(conversation, prompt, attachments, methods, root, select):
+def begin(conversation, prompt, attachments, methods, root, select, *, history=(), input_budget=0):
     methods, attachments = tuple(methods), tuple(attachments)
     if not isinstance(prompt, str) or not conversation or any(type(a) is not bytes for a in attachments):
         raise Blocked("invalid input")
-    by_id = {m.id: m for m in methods}
-    if not methods or len(by_id) != len(methods) or any(
-            not all(isinstance(v, str) and v.strip() for v in vars(m).values()) for m in methods):
+    if select is None:
+        raise Halt("unavailable", "unbound")
+    if not methods or any(
+            not isinstance(m, Method) or not isinstance(m.sha256, str) or
+            type(m.token_cost) is not int or m.token_cost < 0 or
+            not re.fullmatch("[a-f0-9]{64}", m.sha256) or
+            not all(isinstance(v, str) and v.strip() for k,v in vars(m).items() if k != "token_cost") for m in methods):
         raise Blocked("invalid catalog")
+    by_id = {m.id: m for m in methods}
+    if len(by_id) != len(methods) or len({m.path.casefold() for m in methods}) != len(methods):
+        raise Blocked("duplicate catalog entry")
     identity = catalog_hash(methods)
-    try:
-        decision = select(prompt, methods, identity)
-    except Blocked:
-        raise
-    except Exception as exc:
-        raise Blocked("routing unavailable") from exc
-    if not isinstance(decision, Decision) or decision.catalog_sha256 != identity:
-        raise Blocked("unavailable decision or stale catalog")
+    turn_id = uuid4().hex
+    decision = resolve(select, turn_id=turn_id, prompt=prompt, methods=methods,
+                       history=tuple(history), attachments=attachments,
+                       catalog_sha256=identity, input_budget=input_budget)
     ids = decision.ids
-    if (type(ids) is not tuple or any(type(i) is not str or i not in by_id for i in ids)
-            or len(ids) != len(set(ids))):
-        raise Blocked("unknown or duplicate selection")
     selected = tuple(by_id[i] for i in ids)
     if len({m.sha256 for m in selected}) != len(selected):
         raise Blocked("duplicate method content")
     files = tuple(read_method(Path(root).resolve(), m) for m in selected)
-    return Turn(conversation, prompt, attachments, decision, selected, files)
-
-
-def verify_checkpoint(folder, config, identity):
-    """Shared by the isolated profile check and live inference."""
-    if not isinstance(config, dict):
-        raise Blocked("invalid routing policy")
-    threshold = config.get("threshold")
-    if (config.get("catalog_sha256") != identity or config.get("score") != "raw_logit"
-            or type(threshold) not in (int, float) or not math.isfinite(threshold)):
-        raise Blocked("unverified catalog or scoring policy")
-    if any(type(config.get(k)) is not int or config[k] < 1 for k in ("max_methods", "max_domains")):
-        raise Blocked("missing selection limits")
-    # Require a single pinned weights file and tokenizer/config inventory.
-    inventory = config.get("files")
-    if not isinstance(inventory, dict) or not {"model.safetensors", "config.json",
-                                                "tokenizer_config.json"} <= inventory.keys():
-        raise Blocked("incomplete checkpoint manifest")
-    actual = {p.name for p in folder.iterdir() if p.name != "routing.json" and p.is_file()}
-    if actual != set(inventory) or any(n.endswith(".index.json") or (folder / n).is_symlink() for n in actual):
-        raise Blocked("checkpoint inventory mismatch")
-    for name in actual:
-        h = sha256()
-        with (folder / name).open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1048576), b""):
-                h.update(chunk)
-        if h.hexdigest() != inventory[name]:
-            raise Blocked("checkpoint file changed")
-    return threshold
-
-
-def checkpoint_selector(directory, policy=None):
-    """Local, CPU-only adapter for a trusted checkpoint with explicit routing metadata."""
-    folder = Path(directory)
-
-    def select(prompt, methods, identity):
-        config = policy if policy is not None else json.loads((folder / "routing.json").read_text(encoding="utf-8"))
-        threshold = verify_checkpoint(folder, config, identity)
-        import torch
-        from transformers import AutoTokenizer, AutoModelForSequenceClassification
-        options = dict(local_files_only=True, trust_remote_code=False)
-        tokenizer = AutoTokenizer.from_pretrained(str(folder), fix_mistral_regex=True, **options)
-        model = AutoModelForSequenceClassification.from_pretrained(
-            str(folder), use_safetensors=True, **options).to("cpu").eval()
-        ranked = []
-        with torch.inference_mode():
-            for method in methods:
-                pair = tokenizer(prompt, method.document, truncation=False, return_tensors="pt")
-                if pair["input_ids"].shape[-1] > 320:
-                    raise Blocked(f"untested pair length: {method.id}")
-                score = model(**pair).logits.item()
-                if not math.isfinite(score):
-                    raise Blocked("invalid score")
-                if score >= threshold:
-                    ranked.append((-score, method.id))
-        return limited_decision(methods, identity, ranked, config)
-    return select
-
-def limited_decision(methods, identity, ranked, config):
-    domains = {m.id: m.domain for m in methods}
-    selected, seen = [], set()
-    for _, key in sorted(ranked):
-        domain = domains[key]
-        if domain not in seen and len(seen) >= config["max_domains"]:
-            continue
-        selected.append(key)
-        seen.add(domain)
-        if len(selected) == config["max_methods"]:
-            break
-    return Decision(identity, tuple(selected))
+    return Turn(conversation, prompt, attachments, decision, selected, files, turn_id)

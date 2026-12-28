@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from r2.mount import mount
 from r2.studio import StudioTurn
-from r2.turn import Decision, Method, digest
+from r2.turn import Method, digest
+from r2.fixtures import Fixture
 
 
 class Composer(unittest.TestCase):
@@ -17,9 +18,9 @@ class Composer(unittest.TestCase):
         marker = "SYNTHETIC_METHOD_791"
         app = FastAPI()
 
-        def select(text, methods, identity):
+        def select(text):
             calls.append(text)
-            return Decision(identity, ("A",) if len(calls) == 1 else ())
+            return ("A",) if len(calls) == 1 else ()
 
         def engine(path, body):
             if path == "/apply-template":
@@ -38,7 +39,7 @@ class Composer(unittest.TestCase):
             (root / "A.md").write_bytes(marker.encode())
             method = Method("A","D","S","doc","A.md",digest(marker.encode()))
             def factory(conversation, body):
-                return StudioTurn(conversation, body, [method], select, root, engine, 128, 16)
+                return StudioTurn(conversation, body, [method], Fixture(select), root, engine, 128, 16)
 
             mount(app, lambda: "owner", "owner", factory)
             history = []
@@ -52,6 +53,9 @@ class Composer(unittest.TestCase):
                     """, history)
                     reply = client.post("/api/nyx/r2/chat/completions", json=payload)
                     self.assertEqual(reply.status_code, 200)
+                    self.assertEqual(reply.headers["X-NYX-Decision"], "selected" if len(calls)==1 else "direct")
+                    replay = client.post("/api/nyx/r2/chat/completions", json=payload)
+                    self.assertEqual(replay.status_code, 409)
                     chunks = self.js("""
                       import {nyxReply} from './nyx-turn.ts';
                       const post = async () => Response.json(input);

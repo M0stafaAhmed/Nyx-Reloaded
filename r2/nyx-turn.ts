@@ -95,7 +95,7 @@ export function compose(input: unknown, conversation: unknown, snapshot: string 
     throw new Error("Studio changed the user prompt before NYX routing.");
   last.content = original;
   const {model, max_tokens, temperature, top_p, seed, stop} = p;
-  return JSON.stringify({conversation, request:{
+  return JSON.stringify({conversation, request_id:crypto.randomUUID().replaceAll("-", ""), request:{
     model, messages, max_tokens, temperature, top_p, seed, stop, stream:false,
   }});
 }
@@ -110,7 +110,15 @@ export async function* nyxReply(post: Post, body: string, signal: AbortSignal, s
     method:"POST", headers:{"Content-Type":"application/json"}, body, signal,
   }, {retryNetworkErrors:false, beforeRetry:check});
   check();
-  if (!response.ok) throw new Error("NYX request failed (HTTP " + response.status + ").");
+  if (!response.ok) {
+    // Studio displays these via its existing chat error handling. Never echo response data.
+    switch (response.headers.get("X-NYX-Decision")) {
+      case "unavailable": throw new Error("NYX assisted routing is unavailable. No answer was generated.");
+      case "uncertain": throw new Error("NYX needs more detail. Clarify the request and try again.");
+      case "incomplete": throw new Error("NYX could not cover the full request. Try a narrower task.");
+      default: throw new Error("NYX request failed (HTTP " + response.status + ").");
+    }
+  }
   const data = record(await response.json());
   check();
   if (data.model !== "Prometheus" || !Array.isArray(data.choices) || data.choices.length !== 1)

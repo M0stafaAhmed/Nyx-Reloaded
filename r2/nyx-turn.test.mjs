@@ -85,3 +85,12 @@ test("never restore Studio tool-only data from the raw transcript", () => {
   assert.throws(()=>capture([msg],()=>["question"],s=>s));
   assert.throws(()=>capture([msg],()=>["question","secret"],s=>s));
 });
+
+test("native chat errors distinguish routing failures without displaying response data", async () => {
+  for (const [status, pattern] of [["unavailable", /unavailable/], ["uncertain", /detail/],
+                                   ["incomplete", /narrower/], ["secret", /HTTP 422/]]) {
+    await assert.rejects(run(async () => new Response("secret", {
+      status:422, headers:{"X-NYX-Decision":status}
+    })), error => pattern.test(error.message) && !error.message.includes("secret"));
+  }
+});
