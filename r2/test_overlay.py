@@ -37,3 +37,44 @@ class Overlay(unittest.TestCase):
     def test_ambiguous_hook_refused(self):
         with self.assertRaises(ValueError):
             overlay.once("x x","x","y")
+
+    def test_native_dispatch_hook(self):
+        # Execute the generated admission block, with the actual TypeScript helper.
+        source = overlay.adapter('''import { authFetch, getAuthSessionEpoch,
+      const authEpoch = getAuthSessionEpoch();
+            if (generationDecision === "pending") {
+            const sourceStream =
+              generationDecision === "durable"''')
+        block = source[source.index("            let nyxBody"):source.index('            if (generationDecision')]
+        script = """
+import { compose as nyxCompose, useStudioTools as nyxStudioTools } from './nyx-turn.ts';
+import assert from 'node:assert/strict';
+function chat() {
+  let nyxStarted = false, nyxNativeTurn = false;
+  return (requestPayload, isExternalRequest=false) => {
+    let generationDecision = "pending";
+    const nyxPrompt = "question", currentTurnCarriesMedia = false, continuation = false;
+    const options = {}, characterRun = false, resolvedThreadId = "thread";
+""" + block + """
+    return [generationDecision, nyxBody];
+  };
+}
+const plain = {model:"Prometheus", max_tokens:64, enable_tools:false,
+               messages:[{role:"user",content:"question"}]};
+const native = chat();
+const tool = {...plain, enable_tools:true, enabled_tools:["terminal","edit_file"],
+              permission_mode:"ask", confirm_tool_calls:true};
+const original = structuredClone(tool);
+assert.deepEqual(native(tool), ["pending",undefined]);
+assert.deepEqual(tool, original);
+assert.deepEqual(native(plain), ["pending",undefined]);
+assert.deepEqual(chat()(plain,true), ["pending",undefined]);
+assert.deepEqual(chat()({...plain,model:"other"}), ["pending",undefined]);
+const text = chat();
+const [mode, body] = text(plain);
+assert.equal(mode,"legacy");
+assert.equal(JSON.parse(body).conversation,"thread");
+assert.throws(()=>text(tool), /replay/);
+"""
+        subprocess.run(["node", "--experimental-strip-types", "--input-type=module-typescript",
+                        "-e", script], cwd=overlay.HERE, check=True)

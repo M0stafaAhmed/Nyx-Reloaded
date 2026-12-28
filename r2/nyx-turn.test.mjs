@@ -94,3 +94,22 @@ test("native chat errors distinguish routing failures without displaying respons
     })), error => pattern.test(error.message) && !error.message.includes("secret"));
   }
 });
+
+import { useStudioTools } from "./nyx-turn.ts";
+
+test("native Studio tool turns keep their options, messages and permission settings", () => {
+  for (const flags of [
+    {enable_tools:true}, {enabled_tools:["web_search"]}, {tools:[{type:"function"}]},
+    {enable_tools:true, enabled_tools:[], permission_mode:"ask", sandbox_level:"high"},
+    {mcp_enabled:true}, {rag_scope:{}}, {mcp_image:{url:"fixture"}}, {create_image_server:"local"}, {deep_research_armed:true},
+    {messages:[{role:"tool", content:"data"}]},
+    {messages:[{role:"assistant",tool_calls:[{id:"a"}]}, {role:"user",content:"next"}]},
+  ]) {
+    const payload = {...request,...flags};
+    const snapshot = structuredClone(payload);
+    assert.equal(useStudioTools(payload),true);
+    assert.deepEqual(payload,snapshot);
+  }
+  assert.equal(useStudioTools(request),false);
+  assert.equal(useStudioTools({...request, enabled_tools:[], tools:[]}),false);
+});

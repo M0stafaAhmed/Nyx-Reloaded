@@ -62,6 +62,21 @@ export function capture<T>(raw: readonly T[], parts: (m:T)=>string[], bodyText:(
   return {prompt, users};
 }
 
+// A tool-bearing turn belongs to Studio, including its permission and retry logic.
+// Inspect the finalized payload without translating it to the NYX text schema.
+export function useStudioTools(input: unknown): boolean {
+  const p = record(input);
+  if (p.enable_tools || p.mcp_enabled || p.mcp_image || p.create_image_server
+      || p.deep_research_armed || p.rag_scope) return true;
+  if ([p.tools, p.enabled_tools].some(list => Array.isArray(list) && list.length > 0))
+    return true;
+  return Array.isArray(p.messages) && p.messages.some(item => {
+    const message = record(item);
+    return message.role === "tool" || !!message.tool_call_id ||
+      (Array.isArray(message.tool_calls) && message.tool_calls.length > 0);
+  });
+}
+
 export function compose(input: unknown, conversation: unknown, snapshot: string | Snapshot): string {
   const original = typeof snapshot === "string" ? snapshot : snapshot.prompt;
   const p = record(input);

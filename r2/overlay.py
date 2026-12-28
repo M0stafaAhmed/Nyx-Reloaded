@@ -28,18 +28,22 @@ def once(text, old, new):
 
 def adapter(src):
     src = once(src, 'import { authFetch, getAuthSessionEpoch,',
-               'import { compose as nyxCompose, nyxReply, capture as nyxCapture } from "./nyx-turn";\nimport { attachmentBodyText as nyxFileText } from "../attachment-content";\n'
+               'import { compose as nyxCompose, useStudioTools as nyxStudioTools, nyxReply, capture as nyxCapture } from "./nyx-turn";\nimport { attachmentBodyText as nyxFileText } from "../attachment-content";\n'
                'import { authFetch, getAuthSessionEpoch,')
     src = once(src, '      const authEpoch = getAuthSessionEpoch();',
                '''      const authEpoch = getAuthSessionEpoch();
       // Snapshot before awaits. Other Studio models retain their native path.
       let nyxPrompt: ReturnType<typeof nyxCapture> | undefined;
       try { nyxPrompt = nyxCapture(rawMessages, collectTextParts, nyxFileText); } catch { /* Reject on NYX admission. */ }
-      let nyxStarted = false;''')
+      let nyxStarted = false;
+      let nyxNativeTurn = false;''')
     src = once(src, '            if (generationDecision === "pending") {',
                '''            let nyxBody: string | undefined;
             if (nyxStarted) throw new Error("NYX will not replay an admitted turn.");
-            if (requestPayload.model === "Prometheus" && !isExternalRequest) {
+            // Keep retries and tool continuations on the same native Studio path.
+            if (requestPayload.model === "Prometheus" && !isExternalRequest)
+              nyxNativeTurn ||= nyxStudioTools(requestPayload);
+            if (requestPayload.model === "Prometheus" && !isExternalRequest && !nyxNativeTurn) {
               if (nyxPrompt === undefined || currentTurnCarriesMedia || continuation ||
                   options.side || options.pairId || characterRun || !resolvedThreadId)
                 throw new Error("NYX R2 needs a new, local text turn in the main chat.");

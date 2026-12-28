@@ -49,7 +49,9 @@ def verify(stage):
     compile(main, str(stage / BACK), "exec")
     if main.count('_nyx_install(app, **_nyx_check(os.environ.get("NYX_R2_PROFILE") or None))') != 1:
         raise RuntimeError("missing or duplicate backend hook")
-    if (stage / FRONT).read_text(encoding="utf-8").count("nyxReply(authFetch,") != 1:
+    front = (stage / FRONT).read_text(encoding="utf-8")
+    if (front.count("nyxReply(authFetch,") != 1 or
+            front.count("nyxNativeTurn ||= nyxStudioTools(requestPayload)") != 1):
         raise RuntimeError("missing or duplicate frontend hook")
     with tempfile.TemporaryDirectory() as tmp:
         clone = Path(tmp) / "r2"

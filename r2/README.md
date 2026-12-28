@@ -2,7 +2,7 @@
 
 R2-A provides a backend contract and isolated verification. R2-B binds new weights after R4. The previous selector, checkpoint profiles, scoring bridge and training text conversion are retired. Existing installations and external data stay untouched.
 
-**Studio integration.** Use the existing composer, chat errors and history. Future controls belong in native settings or a Studio side tab. No additional application, dashboard, or wrapper. Local Prometheus assisted requests deliberately return HTTP 503 until a real provider is bound. This build is for isolation tests only. Other model paths stay unchanged.
+**Studio integration.** Use the existing composer, chat errors and history. Future controls belong in native settings or a Studio side tab. No additional application, dashboard, or wrapper. Local Prometheus NYX text requests deliberately return HTTP 503 until a real provider is bound. Studio tool turns stay native and do not use the NYX provider. This build is for isolation tests only. Other model paths stay unchanged.
 
 ## Windows component check
 
@@ -44,7 +44,7 @@ python -m r2.verify_stage ..\Nyx-R2A-new
 
 This checks staged files and both hooks, tests the packaged route in a fresh interpreter with synthetic authentication and exercises the staged runtime in a temporary test harness. It runs the SQLite check below. It does not install fixtures into Studio.
 
-The reviewed chat-adapter.ts captures the unmodified text before awaits. Only a local model with exact ID Prometheus selects the new route. Other models retain Studio's original dispatch. Turn tools off and set a positive output limit. The hook checks the thread, original user text and session, disables durable dispatch for this turn and rejects replay. The authenticated POST /api/nyx/r2/chat/completions gets only allowlisted text and sampling fields. Only one active request is allowed per mount per process.
+The reviewed chat-adapter.ts captures the unmodified text before awaits. Only local Prometheus text turns without Studio tool context select the NYX route. Use a new tools-off chat and a positive output limit to test it. Studio tool turns use the existing native stream or durable run path. See ../r3/README.md. The hook checks the thread, original user text and session, disables durable dispatch for this turn and rejects replay. The authenticated POST /api/nyx/r2/chat/completions gets only allowlisted text and sampling fields. Only one active request is allowed per mount per process.
 
 The backend renders the baseline and checks placement, counts tokens using /tokenize, then sends the same body to /v1/chat/completions. With engine_stream enabled it collects text deltas until stop and DONE, ignoring structured reasoning. The UI receives one checked answer through the existing Studio chunk consumer. Partial display is deliberately withheld. Cancelling the UI discards late replies but may leave generation running to completion. No guarantee of detecting partial method disclosures.
 
