@@ -25,6 +25,10 @@ The probe sends only synthetic traffic to loopback. It may load Prometheus and t
 - NYX 16ec0bcf, tools/server/server-context.cpp lines 6005–6016 and 6392–6405 use the same parser. tools/server/server-common.cpp lines 1593–1614 also allow automatic prefill. The installed binary and template need runtime verification. The direct probe uses identical request bodies at both endpoints. A render is a proxy for the generation input until the installed path is verified.
 - Disabled and selected-only are deliberately identical wire controls. The fixture is synthetic, with no real selector. An exact ticket response tests a narrow observable effect. A length stop is inconclusive. Neither general usefulness nor R2 routing follows from this result.
 
-## Next experiment
+## Next step — R2 backend integration
 
-First collect the router JSON report. Stop at any failed boundary. For a separate Studio session, use an isolated profile and distinct port. Try its llama_cpp provider against the router, then release the loaded model before a separate managed Vulkan trial. Capture only synthetic request field presence and hashes at the outbound boundary. Replay that exact body against the corresponding engine render endpoint. Compare with the observed generation input, visible response and reopened saved user turn. Repeat with fresh codes. Record each route separately and require an end-to-end pass before recommending it. If blocked, document the failing boundary and obtain Mostafa's decision before changing placement.
+R1 produced probes and route constraints. Build the turn path in R2, tools in R3 and training in R4. The following experiments belong to the final product checks.
+
+### Deferred runtime checks
+
+Continue development with isolated checks. Collect the router report alongside the assembled product in R5. Keep any failed route disabled. For a separate Studio session, use an isolated profile and distinct port. Try its llama_cpp provider against the router, then release the loaded model before a separate managed Vulkan trial. Capture only synthetic request field presence and hashes at the outbound boundary. Replay that exact body against the corresponding engine render endpoint. Compare with the observed generation input, visible response and reopened saved user turn. Repeat with fresh codes. Record each route separately and require an end-to-end pass before recommending it. If blocked, document the failing boundary and obtain Mostafa's decision before changing placement.
