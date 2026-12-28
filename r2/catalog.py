@@ -46,7 +46,7 @@ def load_catalog(scoring, inventory, metrics):
         raise Blocked("catalog or checkpoint evidence unavailable") from exc
 
 
-def connect(scoring, inventory, checkpoint, policy):
+def binding(scoring, inventory, checkpoint, policy):
     """Bind operator-reviewed policy to the original, read-only trainer export."""
     try:
         folder = Path(checkpoint)
@@ -62,6 +62,10 @@ def connect(scoring, inventory, checkpoint, policy):
         for key in ("threshold", "max_methods", "max_domains"):
             if recorded[key] != "unknown" and recorded[key] != config[key]:
                 raise Blocked("policy conflicts with checkpoint")
-        return methods, checkpoint_selector(folder, config)
+        return methods, config
     except (KeyError, TypeError, OSError, ValueError) as exc:
         raise Blocked("routing configuration unavailable") from exc
+
+def connect(scoring, inventory, checkpoint, policy):
+    methods, config = binding(scoring, inventory, checkpoint, policy)
+    return methods, checkpoint_selector(checkpoint, config)

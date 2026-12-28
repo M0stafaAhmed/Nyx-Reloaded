@@ -110,33 +110,41 @@ def begin(conversation, prompt, attachments, methods, root, select):
     return Turn(conversation, prompt, attachments, decision, selected, files)
 
 
+def verify_checkpoint(folder, config, identity):
+    """Shared by the isolated profile check and live inference."""
+    if not isinstance(config, dict):
+        raise Blocked("invalid routing policy")
+    threshold = config.get("threshold")
+    if (config.get("catalog_sha256") != identity or config.get("score") != "raw_logit"
+            or type(threshold) not in (int, float) or not math.isfinite(threshold)):
+        raise Blocked("unverified catalog or scoring policy")
+    if any(type(config.get(k)) is not int or config[k] < 1 for k in ("max_methods", "max_domains")):
+        raise Blocked("missing selection limits")
+    # Require a single pinned weights file and tokenizer/config inventory.
+    inventory = config.get("files")
+    if not isinstance(inventory, dict) or not {"model.safetensors", "config.json",
+                                                "tokenizer_config.json"} <= inventory.keys():
+        raise Blocked("incomplete checkpoint manifest")
+    actual = {p.name for p in folder.iterdir() if p.name != "routing.json" and p.is_file()}
+    if actual != set(inventory) or any(n.endswith(".index.json") or (folder / n).is_symlink() for n in actual):
+        raise Blocked("checkpoint inventory mismatch")
+    for name in actual:
+        h = sha256()
+        with (folder / name).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1048576), b""):
+                h.update(chunk)
+        if h.hexdigest() != inventory[name]:
+            raise Blocked("checkpoint file changed")
+    return threshold
+
+
 def checkpoint_selector(directory, policy=None):
     """Local, CPU-only adapter for a trusted checkpoint with explicit routing metadata."""
     folder = Path(directory)
 
     def select(prompt, methods, identity):
         config = policy if policy is not None else json.loads((folder / "routing.json").read_text(encoding="utf-8"))
-        threshold = config.get("threshold")
-        if (config.get("catalog_sha256") != identity or config.get("score") != "raw_logit"
-                or type(threshold) not in (int, float) or not math.isfinite(threshold)):
-            raise Blocked("unverified catalog or scoring policy")
-        if any(type(config.get(k)) is not int or config[k] < 1 for k in ("max_methods", "max_domains")):
-            raise Blocked("missing selection limits")
-        # Require a single pinned weights file and tokenizer/config inventory.
-        inventory = config.get("files")
-        if not isinstance(inventory, dict) or not {"model.safetensors", "config.json",
-                                                    "tokenizer_config.json"} <= inventory.keys():
-            raise Blocked("incomplete checkpoint manifest")
-        actual = {p.name for p in folder.iterdir() if p.name != "routing.json" and p.is_file()}
-        if actual != set(inventory) or any(n.endswith(".index.json") for n in actual):
-            raise Blocked("checkpoint inventory mismatch")
-        for name in actual:
-            h = sha256()
-            with (folder / name).open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1048576), b""):
-                    h.update(chunk)
-            if h.hexdigest() != inventory[name]:
-                raise Blocked("checkpoint file changed")
+        threshold = verify_checkpoint(folder, config, identity)
         import torch
         from transformers import AutoTokenizer, AutoModelForSequenceClassification
         options = dict(local_files_only=True, trust_remote_code=False)

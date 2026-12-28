@@ -202,3 +202,57 @@ class Bridge(unittest.TestCase):
                 self.start()
         self.assertEqual(self.prompts,[])
         self.assertEqual(self.sent,[])
+
+    def make_profile(self):
+        checkpoint = self.root / "export"
+        checkpoint.mkdir()
+        for filename in ("model.safetensors","config.json","tokenizer_config.json"):
+            (checkpoint/filename).write_bytes(b"fixture")
+        (checkpoint/"metrics.json").write_text(json.dumps(self.metrics))
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps(dict(
+            score="raw_logit", threshold=0.3, max_domains=1, max_methods=2,
+            files={p.name:digest(p.read_bytes()) for p in checkpoint.iterdir()},
+            catalog_sha256=catalog_hash(self.methods))))
+        profile = self.root / "profile.json"
+        profile.write_text(json.dumps(dict(
+            scoring=str(self.docs),inventory=str(self.inv),checkpoint=str(checkpoint),
+            policy=str(policy),root=str(self.root),context=256,reserve=8,
+            port=55547,owner="fixture")))
+        return profile
+
+    def test_profile_read_only(self):
+        from r2.profile_check import check
+        profile = self.make_profile()
+        def snapshot():
+            return {f:f.read_bytes() for f in self.root.rglob("*") if f.is_file()}
+        before = snapshot()
+        self.assertEqual(check(profile)["port"],55547)
+        self.assertEqual(snapshot(),before)
+        (self.root/"B.md").write_text("changed")
+        with self.assertRaisesRegex(Blocked,"changed method: B"):
+            check(profile)
+
+    def test_profile_mismatches(self):
+        from r2.profile_check import check
+        profile = self.make_profile()
+        raw = json.loads(profile.read_bytes())
+        for change in [dict(port=True),dict(reserve=256),dict(scoring="relative"),
+                       dict(engine_stream="false"),dict(unexpected=True)]:
+            profile.write_text(json.dumps({**raw,**change}))
+            with self.assertRaises(Blocked):
+                check(profile)
+        profile.write_text(json.dumps(raw))
+        (self.root/"export/model.safetensors").write_bytes(b"other")
+        with self.assertRaisesRegex(Blocked,"checkpoint file changed"):
+            check(profile)
+
+    def test_profile_no_implicit_threshold(self):
+        from r2.profile_check import check
+        profile = self.make_profile()
+        policy = self.root/"policy.json"
+        config = json.loads(policy.read_bytes())
+        config.pop("threshold")
+        policy.write_text(json.dumps(config))
+        with self.assertRaisesRegex(Blocked,"scoring policy"):
+            check(profile)

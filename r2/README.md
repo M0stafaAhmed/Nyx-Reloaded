@@ -37,7 +37,7 @@ The backend renders the baseline and checks placement, counts tokens using /toke
 
 ## Evidence and limits
 
-The two input blobs were checked against Studio 9ccda129. The overlay was tested against those two files in staging. The tests cross the TypeScript and Python boundary using a FastAPI test client, synthetic selector and engine, and simulate a JSON transcript round trip. A separate HTTP fixture covers ordinary and streamed model responses. The full Studio checkout, frontend build, actual owner profile, checkpoint, attachment support and SQLite persistence remain unverified. No real Prometheus outcome is inferred from these checks.
+The two input blobs were checked against Studio 9ccda129. The overlay was tested against those two files in staging. The tests cross the TypeScript and Python boundary using a FastAPI test client, synthetic selector and engine, and simulate a JSON transcript round trip. A separate HTTP fixture covers ordinary and streamed model responses. A separate integration check exercises Studio's actual SQLite module below. The full Studio build, live composer autosave, actual owner profile, real weights and binary media remain unverified. No real Prometheus outcome is inferred from these checks.
 
 ## Source reuse and text attachments
 
@@ -46,3 +46,16 @@ The two input blobs were checked against Studio 9ccda129. The overlay was tested
 - NYX-Llama-Chat 16ec0bcf, ui/apps/chat/cli/nyx_dataset/diagnostics.py, contributes the original canonical_text, canonical_method and method_content_hashes in training_text.py. See NYX-LICENSE.txt.
 
 The selector receives the original prompt alone. The private inference copy retains the original user role with a separate attached_files section. Method files remain in the assistant prefill only. Both count against the rendered budget. This covers text supplied by Studio, not binary media or proof of completeness of upstream extraction. The source wrappers are formatting, not a security boundary. Staging copies both notices into the isolated backend package.
+
+## Profile and database checks
+
+The isolated backend checks the local profile before installing its NYX route. The read-only check can also run independently. It verifies the profile fields and path types, method inventory and contents, checkpoint file digests, and explicit scoring policy. It does not deserialize weights, validate calibration, authenticate the account or contact Prometheus. A missing threshold stays unresolved. Correct the reviewed configuration instead of guessing.
+
+~~~powershell
+python -m r2.profile_check "$env:NYX_R2_PROFILE"
+python -m r2.studio_history_check ..\Nyx-R2-isolated\studio\backend
+~~~
+
+The second command uses the pinned Studio storage module with a temporary home, separate processes and standard logging substituted for Studio logging. It needs no operator profile. It passes two synthetic turns through the NYX client and test backend with a fixture selector and engine. The test constructs Studio message rows and calls the original sync_chat_messages and list_chat_messages directly. Each write is repeated, then a new process opens the database. An injected SQLite failure on the second new row must roll back both changes. The test checks the restored conversation, including the Arabic attachment, against the original visible messages and checks for the fixture's private markers.
+
+This exercises real database transactions. Browser autosave scheduling, the authenticated history HTTP routes and a full application restart still need product-level evidence. The normal application continues to use Studio's existing history system. No second history store is installed.
