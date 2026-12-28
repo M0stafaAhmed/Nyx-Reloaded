@@ -40,6 +40,7 @@ def check(path):
             if any(not isinstance(v,str) or not v.strip() for v in vars(method).values()):
                 raise Blocked("incomplete method inventory")
             read_method(Path(profile["root"]), method)
+        profile["policy_verified"] = bool(config.get("policy_verified", False))
         return profile
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         raise Blocked("profile or referenced data unreadable") from exc
@@ -49,7 +50,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("profile", type=Path)
     try:
-        check(parser.parse_args().profile)
+        result = check(parser.parse_args().profile)
     except Blocked as exc:
         parser.exit(1, f"BLOCKED: {exc}\n")
-    print("PASS: profile, method files, checkpoint digests and policy agree. Model not executed.")
+    if result["policy_verified"]:
+        print("PASS: profile, method files, checkpoint digests and policy agree. Model not executed.")
+    else:
+        print(
+            "PASS WITH UNVERIFIED POLICY: profile, method files and checkpoint digests agree, "
+            "but checkpoint metrics.json lacks provenance.selection_policy; threshold and limits are not verified against the training record. Model not executed."
+        )

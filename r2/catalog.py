@@ -58,14 +58,23 @@ def binding(scoring, inventory, checkpoint, policy):
         methods = load_catalog(scoring, inventory, metrics)
         if catalog_hash(methods) != config["catalog_sha256"]:
             raise Blocked("stale file inventory")
-        recorded = metrics["provenance"]["selection_policy"]
-        for key in ("threshold", "max_methods", "max_domains"):
-            if recorded[key] != "unknown" and recorded[key] != config[key]:
-                raise Blocked("policy conflicts with checkpoint")
+        recorded = metrics.get("provenance", {}).get("selection_policy")
+        policy_verified = isinstance(recorded, dict) and all(
+            key in recorded for key in ("threshold", "max_methods", "max_domains")
+        )
+        if policy_verified:
+            for key in ("threshold", "max_methods", "max_domains"):
+                if recorded[key] != "unknown" and recorded[key] != config[key]:
+                    raise Blocked("policy conflicts with checkpoint")
+        config["policy_verified"] = policy_verified
         return methods, config
     except (KeyError, TypeError, OSError, ValueError) as exc:
         raise Blocked("routing configuration unavailable") from exc
 
 def connect(scoring, inventory, checkpoint, policy):
     methods, config = binding(scoring, inventory, checkpoint, policy)
-    return methods, checkpoint_selector(checkpoint, config)
+    if not config["policy_verified"]:
+        raise Blocked("unverified routing policy — checkpoint metrics.json lacks provenance.selection_policy")
+    selector = checkpoint_selector(checkpoint, config)
+    selector.policy_verified = config["policy_verified"]
+    return methods, selector
