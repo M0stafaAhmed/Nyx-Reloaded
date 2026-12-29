@@ -10,13 +10,13 @@ from fastapi.responses import JSONResponse
 from .decision import Blocked, Halt
 
 
-def install(app, *, owner=None):
+def install(app, *, owner=None, factory=None):
     from auth.authentication import get_current_subject
 
     def unbound(conversation, body):
         raise Halt("unavailable", "unbound")
 
-    mount(app, get_current_subject, owner, unbound, disabled=owner is None)
+    mount(app, get_current_subject, owner, factory or unbound, disabled=owner is None)
 
 
 def mount(app, authenticate, owner, factory, *, disabled=False):
