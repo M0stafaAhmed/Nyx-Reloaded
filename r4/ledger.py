@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import json
 import unicodedata
 
-from prepare import PARTS, canonical, check, digest, preview, string
+from prepare import PARTS, canonical, check, digest, preview, string, pattern
 
 
 def fingerprint(text):
@@ -29,6 +29,7 @@ def freeze(db, source, catalog, seed, reviews, *, source_id, reviewer, expected_
         group = record["group_id"]
         groups[group].append(record)
         aliases[group].add("prompt:" + fingerprint(record["prompt"]))
+        aliases[group].add("template:" + fingerprint(pattern(record["prompt"])))
         family = raw[record["line"] - 1].get("family")
         if family:
             aliases[group].add("family:" + fingerprint(family))
