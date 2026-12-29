@@ -37,7 +37,7 @@ class SessionTests(unittest.TestCase):
                              ("write", dict(decision="selected",methods=["A"],irrelevant=["B"])),
                              ("which", dict(decision="uncertain",missing="subject")),
                              ("gap", dict(decision="incomplete",uncovered=["absent"]))]
-                    rows = [dict(prompt=f"{cases[j%4][0]} {i} {j}",**cases[j%4][1])
+                    rows = [dict(prompt=f"{cases[j%4][0]} fixture{i}x{j}",**cases[j%4][1])
                             for j in range(100)]
                     report = commit(db, rows)
                     session = report["session"]
