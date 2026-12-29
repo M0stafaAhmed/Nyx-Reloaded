@@ -27,7 +27,7 @@ textarea{width:100%;height:150px;font:13px/1.5 monospace}#why,#file{width:100%}
 <label>Training seed<input id="seed" type="number" value="17"></label>
 <label>Epochs<input id="epochs" type="number" value="1"></label>
 <label>Learning rate<input id="rate" type="number" value="0.001" step="0.0001"></label></div>
-<div class="row"><button id="preview">Preview split</button><select id="previous" aria-label="Compare with"></select></div>
+<div class="row"><button id="preview">Preview split</button><select id="resume" aria-label="Resume epoch"></select><select id="previous" aria-label="Compare with"></select></div>
 <div id="msg" role="status">Review the examples before starting. The split preview precedes historical exclusions.</div>
 <h3>Review</h3>
 <input id="why" placeholder="Why these labels are appropriate" aria-label="Review rationale">
@@ -66,6 +66,8 @@ textarea{width:100%;height:150px;font:13px/1.5 monospace}#why,#file{width:100%}
     const data=await api("history");
     el("identity").textContent="CPU · FP32 · Routing disabled · Catalog "+data.catalog.slice(0,12);
     options("draft","Saved drafts",data.drafts.map(d=>[d.name,d.name+" v"+d.rev]));
+    options("resume","Fresh weights",data.jobs.filter(j=>["cancelled","failed","interrupted"].includes(j.state))
+      .map(j=>[j.id,"Resume "+j.id.slice(0,8)]));
     options("previous","No reference",data.jobs.filter(j=>j.state==="completed").map(j=>[j.id,"Compare with "+j.id.slice(0,8)]));
     el("log").replaceChildren();
     for(const j of data.jobs){
@@ -83,7 +85,7 @@ textarea{width:100%;height:150px;font:13px/1.5 monospace}#why,#file{width:100%}
   bind("open",async()=>{dialog.showModal();await refresh();});
   bind("close",()=>dialog.close()); bind("refresh",refresh);
   for(const k of Object.keys(value())) el(k).oninput=invalidate;
-  for(const k of ["why","agree","previous"]) el(k).oninput=()=>{request="";ready();};
+  for(const k of ["why","agree","previous","resume"]) el(k).oninput=()=>{request="";ready();};
   function discard(){return !dirty || confirm("Discard unsaved draft changes?");}
   el("file").onchange=async()=>{
     const f=el("file").files[0];el("file").value="";
@@ -120,7 +122,7 @@ textarea{width:100%;height:150px;font:13px/1.5 monospace}#why,#file{width:100%}
     try{
       request ||= crypto.randomUUID();
       const r=await api("start",{id:request,value:value(),approved:el("agree").checked,
-        rationale:el("why").value,preview:hash,previous:el("previous").value});
+        rationale:el("why").value,preview:hash,resume:el("resume").value,previous:el("previous").value});
       msg("Job "+r.id.slice(0,8)+" submitted.");hash="";await refresh();
     }finally{sending=false;ready();}
   });
