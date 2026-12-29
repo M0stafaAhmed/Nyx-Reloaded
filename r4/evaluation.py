@@ -122,21 +122,21 @@ def evaluate(report, encoder, heads, run, plan, cancel, previous=None):
     vectors = {}
     for r in train:
         poll()
-        vectors[r["id"]] = encoder(request_text(r))
+        vectors[r["id"]] = heads.transform(encoder(request_text(r)))
     control = relevance(train, vectors, heads, run["seed"], run["epochs"], run["rate"], poll)
     with torch.no_grad():
         # Tune only the request classifier temperature, only on calibration families.
         logits, labels = [], []
         for r in splits["calibration"]:
             poll()
-            logits.append(heads.necessity(encoder(request_text(r))))
+            logits.append(heads.necessity(heads.transform(encoder(request_text(r)))))
             labels.append(CLASS[r["target"]["status"]])
         x, y = torch.stack(logits), torch.tensor(labels)
         temp = min((.5,1.,2.,4.), key=lambda t: nn.functional.cross_entropy(x/t,y).item())
         evidence["calibration"] = dict(temperature=temp, examples=len(labels),
                                         rejection="disabled pending error-cost review")
         def ranked(v):
-            names = [m for m, z in zip(heads.methods,control(v).tolist()) if z > 0]
+            names = [m for m, z in zip(heads.methods,control(heads.transform(v)).tolist()) if z > 0]
             return ("selected" if names else "direct"), names
         predictors = dict(direct=lambda v: ("direct",[]), relevance=ranked,
                           adaptive=lambda v: predict(heads,v))
