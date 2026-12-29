@@ -1,0 +1,133 @@
+"""CPU training components. No live provider or activation path."""
+import json
+import random
+from threading import Event
+
+import torch
+from torch import nn
+
+from ledger import training_rows
+from prepare import actions, check
+
+TERMINALS = ("STOP", "ASK", "NO_MATCH")
+CLASS = {"direct": 0, "selected": 1, "incomplete": 1, "uncertain": 2}
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Heads(nn.Module):
+    """Shared request feature with necessity and selected-set-conditioned action heads."""
+    def __init__(self, width, methods):
+        super().__init__()
+        self.methods = tuple(sorted(methods))
+        self.labels = self.methods + TERMINALS
+        self.index = {name: i for i, name in enumerate(self.labels)}
+        check(methods and len(self.labels) == len(self.index), "invalid vocabulary")
+        self.necessity = nn.Linear(width, 3)
+        self.next_action = nn.Sequential(nn.Linear(width + len(methods), width),
+                                         nn.GELU(), nn.Linear(width, len(self.labels)))
+
+    def logits(self, feature, prefix):
+        mask = feature.new_zeros(len(self.methods))
+        for name in prefix:
+            mask[self.index[name]] = 1
+        return self.next_action(torch.cat((feature, mask)))
+
+
+def masked_loss(scores, positives, negatives):
+    pos, neg = sorted(set(positives)), sorted(set(negatives))
+    check(pos and neg and set(pos).isdisjoint(neg), "invalid action supervision")
+    return torch.logsumexp(scores[pos + neg], 0) - torch.logsumexp(scores[pos], 0)
+
+
+def objective(heads, feature, target, rng):
+    status = target["status"]
+    classification = nn.functional.cross_entropy(
+        heads.necessity(feature), torch.tensor(CLASS[status]))
+    if status == "direct":
+        return classification
+    prefix, losses = [], []
+    while True:
+        valid = actions(target, prefix)
+        redundant = {r["id"] for r in target["redundant_when"]
+                     if set(r["after"]) <= set(prefix)}
+        wrong = (set(TERMINALS) | set(target["irrelevant"]) | redundant) - valid - set(prefix)
+        losses.append(masked_loss(heads.logits(feature, prefix),
+                                  [heads.index[a] for a in valid],
+                                  [heads.index[a] for a in wrong]))
+        step = rng.choice(sorted(valid))
+        if step in TERMINALS:
+            break
+        check(step not in prefix, "repeated positive action")
+        prefix.append(step)
+    return classification + torch.stack(losses).mean()
+
+
+def request_text(row):
+    return json.dumps({"context": row["context"], "prompt": row["prompt"]},
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None):
+    """Fresh CPU heads on frozen contextual embeddings. Never loads a prior head."""
+    from prepare import digest, registry
+    rows = training_rows(db, session)
+    meta = json.loads(db.execute("SELECT body FROM sessions WHERE id=?", (session,)).fetchone()[0])
+    check(digest(catalog_bytes) == meta["registry_sha256"], "catalog drift")
+    check(type(epochs) is int and epochs > 0 and 0 < rate < 1, "invalid training options")
+    cancel = cancel or Event()
+    rng = random.Random(seed)
+    history = []
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(seed)
+        heads = Heads(encoder.width, registry(catalog_bytes))
+        optimizer = torch.optim.AdamW(heads.parameters(), lr=rate)
+        for _ in range(epochs):
+            rng.shuffle(rows)
+            total = 0.
+            for row in rows:
+                if cancel.is_set():
+                    raise Interrupted()
+                with torch.no_grad():
+                    feature = encoder(request_text(row))
+                check(feature.device.type == "cpu" and feature.dtype == torch.float32
+                      and feature.shape == (encoder.width,) and torch.isfinite(feature).all(),
+                      "invalid encoder output")
+                optimizer.zero_grad(set_to_none=True)
+                loss = objective(heads, feature, row["target"], rng)
+                check(torch.isfinite(loss), "nonfinite loss")
+                loss.backward()
+                nn.utils.clip_grad_norm_(heads.parameters(), 1., error_if_nonfinite=True)
+                if cancel.is_set():
+                    raise Interrupted()
+                optimizer.step()
+                total += loss.item()
+            history.append(total / len(rows))
+        check(all(torch.isfinite(p).all() for p in heads.parameters()), "nonfinite weights")
+    return heads.eval(), dict(loss=history, rows=len(rows), device="cpu",
+                              precision="float32", promotable=False, session=session,
+                              base_kind=encoder.kind, encoder_sha256=encoder.identity,
+                              catalog_sha256=digest(catalog_bytes), seed=seed, rate=rate,
+                              epochs=epochs, torch_version=str(torch.__version__))
+
+
+@torch.no_grad()
+def predict(heads, feature):
+    """Raw diagnostic prediction. No calibrated confidence or generation."""
+    decision = heads.necessity(feature).argmax().item()
+    if decision != 1:
+        return ("direct" if decision == 0 else "uncertain"), []
+    prefix = []
+    for _ in range(len(heads.methods) + 1):
+        scores = heads.logits(feature, prefix)
+        for name in prefix:
+            scores[heads.index[name]] = -torch.inf
+        name = heads.labels[scores.argmax().item()]
+        if name == "ASK" or (name == "STOP" and not prefix):
+            return "uncertain", []
+        if name == "STOP" or name == "NO_MATCH":
+            return ("selected" if name == "STOP" else "incomplete"), prefix
+        prefix.append(name)
+    raise RuntimeError("action vocabulary exhausted")
