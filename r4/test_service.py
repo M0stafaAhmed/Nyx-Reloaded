@@ -39,6 +39,14 @@ class Service(unittest.TestCase):
         mount(self.api,self.service,lambda:self.subject)
         self.headers={"x-nyx-studio":"1"}
 
+    def test_numbered_variants(self):
+        data=dict(self.value,source="\n".join(json.dumps(
+            dict(prompt=f"case {i}: profile elapsed time",decision="selected",methods=["A"]))
+            for i in range(100)))
+        draft,_=self.service.review(data)
+        self.assertEqual(sum(draft["groups"].values()),1)
+        self.assertEqual(draft["groups"]["new_holdout"],0)
+
     def test_auth(self):
         url="/api/nyx/r4/preview"
         for ip,subject,expected in [("127.0.0.1","me",200),("::1","other",403),
