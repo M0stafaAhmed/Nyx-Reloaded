@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from prepare import canonical, check, digest, string, unique
 from artifacts import put, verify
 from storage import transaction
+from eligibility import qualify
 
 REQUIRED={"run.json","dataset-manifest.json","catalog.json","policy.json",
           "evaluation.json","weights/heads.safetensors","weights/upstream.json"}
@@ -46,16 +47,37 @@ def validate(root, expected):
     return manifest
 
 
-def export(root, inventory, destination, independent_gate):
-    """Only an external trusted review can accept an already eligible candidate."""
+def export(root, inventory, destination, review, peak, issuer):
+    """Produce a new inactive bundle. Never rewrite an existing job or activate it."""
     verify(root,inventory)
     def content(name):
         return json.loads((root/name).read_bytes(),object_pairs_hook=unique)
-    evaluation=content("evaluation.json")
-    check(evaluation.get("promotable") is True and evaluation.get("blocked")==[]
-          and independent_gate(root,inventory) is True,"promotion blocked")
-    check(not destination.exists(),"release exists")
-    with TemporaryDirectory(dir=destination.parent) as tmp:
+    job=content("job.json")
+    run=content("run.json")
+    data=content("dataset-manifest.json")
+    catalog=content("catalog.json")
+    result=content("result.json")
+    policy=content("policy.json")
+    check(run["job"]==result["job"]==root.name and result["run"]==run["training"]
+          and run["base"]==json.loads(Path(__file__).with_name("upstream.json").read_bytes())
+          and result["checkpoint"]==policy["weights"]
+          and data["session"]==job["session"]==run["training"]["session"]
+          and digest(canonical(data))==job["report_sha256"]
+          and not data["missing_partitions"] and not data["groups"]["quarantine"]
+          and catalog["methods"] and catalog["registry"]==data["registry_sha256"]==job["registry"]
+          and digest(canonical(catalog))==job["methods_sha"]==policy["catalog_sha256"],
+          "job or catalog does not qualify")
+    seen={}
+    for row in data["rows"]:
+        check(row["review"]["state"]=="approved" and row["review"]["reviewer_id"]==issuer
+              and seen.setdefault(row["group_id"],row["partition"])==row["partition"],
+              "review mismatch or group leakage")
+    evaluation=qualify(job,inventory,content("evaluation.json"),review,peak,issuer)
+    policy=dict(policy,routing="shadow",plan_sha256=evaluation["plan_sha256"])
+    run=dict(run,state="eligible",promotable=True,inventory=inventory,plan=job["plan"])
+    copies={"run.json":run,"policy.json":policy,"evaluation.json":evaluation}
+    destination.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=destination) as tmp:
         stage=Path(tmp)/"release"
         (stage/"weights").mkdir(parents=True)
         for name in sorted(REQUIRED):
@@ -66,13 +88,14 @@ def export(root, inventory, destination, independent_gate):
             elif name=="weights/upstream.json":
                 put(stage/name,content("run.json")["base"])
             else:
-                put(stage/name,content(name))
+                put(stage/name,copies[name] if name in copies else content(name))
         manifest=dict(schema="nyx.bundle/1",interface="nyx.decision/1",job=root.name,
                       files=files(stage))
         put(stage/"manifest.json",manifest)
         sha=digest(canonical(manifest))
         validate(stage,sha)
         verify(root,inventory)
+        destination=destination/sha
         check(not destination.exists(),"release exists")
         stage.rename(destination)
         return sha
