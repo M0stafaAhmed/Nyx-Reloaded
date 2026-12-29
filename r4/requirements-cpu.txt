@@ -1,0 +1,5 @@
+# Tested Python 3.12 CPU components. Install the CPU build from PyTorch's CPU index.
+torch==2.16.0+cpu
+transformers==4.57.6
+tokenizers==0.22.2
+safetensors==0.8.0
