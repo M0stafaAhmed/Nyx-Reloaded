@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import unicodedata
+import re
 
 PARTS = ("train", "validation", "calibration", "regression",
          "new_holdout", "expanded_holdout", "related_holdout")
@@ -132,6 +133,14 @@ def actions(target, prefix=()):
     return {"NO_MATCH" if target["uncovered"] else "STOP"}
 
 
+def pattern(text):
+    normalized=" ".join(unicodedata.normalize("NFKC",text).casefold().split())
+    # Conservative sibling guard. Pure numerical inputs can be distinct tasks.
+    if any(c.isalpha() for c in normalized):
+        return re.sub(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)", "<number>", normalized)
+    return normalized
+
+
 def preview(source, catalog_bytes, seed):
     catalog = registry(catalog_bytes)
     rows, seen, groups = [], {}, defaultdict(list)
@@ -148,7 +157,7 @@ def preview(source, catalog_bytes, seed):
             seen[key] = line
             # Conservative grouping for identical prompts with different histories.
             family = row.get("family")
-            prompt = " ".join(unicodedata.normalize("NFKC", record["prompt"]).casefold().split())
+            prompt = pattern(record["prompt"])
             groups["prompt:" + prompt].append(key)
             if family:
                 groups["family:" + " ".join(unicodedata.normalize("NFKC", family).casefold().split())].append(key)
