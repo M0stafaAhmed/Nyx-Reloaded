@@ -12,7 +12,7 @@ from worker import read
 from worker import write, HERE
 
 
-def setup(home, base, catalog, profile, plan=None):
+def setup(home, base, catalog, profile, plan=None, originals=None):
     from encoder import LocalEncoder
     import torch
     owner = read(profile)["owner"]
@@ -36,7 +36,15 @@ def setup(home, base, catalog, profile, plan=None):
         stage=Path(tmp)/"profile"
         stage.mkdir(mode=0o700)
         (stage/"subdomains.json").write_bytes(raw)
+        inventory_sha=None
+        if originals:
+            from artifacts import method_catalog
+            from prepare import canonical
+            inventory=method_catalog(originals,raw,encoder.tokenizer)
+            write(stage/"methods.snapshot",inventory)
+            inventory_sha=digest(canonical(inventory))
         write(stage/"settings.json",dict(owner=owner,python=sys.executable,base=str(base),
+              methods_sha=inventory_sha,
               registry=digest(raw),threads=torch.get_num_threads(),preflight_rss=measured,
               required_bytes=max(3*size,2*measured)+reserve,reserve_bytes=reserve,
               plan=read(plan) if plan is not None else {}))
@@ -51,4 +59,5 @@ if __name__=="__main__":
     parser.add_argument("--catalog",required=True,type=Path)
     parser.add_argument("--profile",required=True,type=Path)
     parser.add_argument("--plan",type=Path)
+    parser.add_argument("--originals",type=Path)
     setup(**vars(parser.parse_args()))
