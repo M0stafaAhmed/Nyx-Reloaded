@@ -128,6 +128,22 @@ class Jobs:
                        previous=previous,code={p.name:digest(p.read_bytes()) for p in
                        (HERE/"cpu" if (HERE/"cpu").exists() else HERE).glob("*.py")},
                        **{k:params[k] for k in ("seed","epochs","rate")})
+            if self.cfg.get("methods_sha"):
+                inventory=read(self.home/"methods.snapshot")
+                check(digest(canonical(inventory))==self.cfg["methods_sha"],"method inventory changed")
+                cfg["methods_sha"]=self.cfg["methods_sha"]
+                emit(root/"methods.snapshot",inventory)
+            if data.get("resume"):
+                prior=db.execute("SELECT state,detail FROM jobs WHERE id=?",(data["resume"],)).fetchone()
+                check(prior and prior[0] in ("failed","cancelled","interrupted"),
+                      "only interrupted work may resume")
+                previous_cfg=json.loads(prior[1])["config"]
+                previous_cfg.pop("resume",None)
+                check(previous_cfg==cfg,"resume requires identical data, review, settings and code")
+                check(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery'").fetchone()
+                      and db.execute("SELECT 1 FROM recovery WHERE job=?",(data["resume"],)).fetchone(),
+                      "no complete epoch available")
+                cfg["resume"]=data["resume"]
             emit(root/"job.json",cfg)
             (root/"registry.json").write_bytes(self.catalog)
             info = dict(key=key,config=cfg,started=time(),coordinator=[os.getpid(),psutil.Process().create_time()],
@@ -168,7 +184,8 @@ class Jobs:
                         check(read(root/"job.json")==info["config"],"job settings changed")
                         cmd = [self.cfg["python"],str(HERE/"worker.py"),str(root)]
                         if stage=="verifying":
-                            cmd.append("verify")
+                            info["inventory"]=digest((root/"manifest.json").read_bytes())
+                            cmd.extend(["verify",info["inventory"]])
                         with (root/"worker.log").open("ab") as log:
                             child = subprocess.Popen(cmd,stdout=log,stderr=log,cwd=HERE)
                         info["child"] = [child.pid,psutil.Process(child.pid).create_time()]
