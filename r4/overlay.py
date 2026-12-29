@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("r3stage", HERE.parent/"r2"/"overlay.py")
 r3 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r3)
-WORKER = ("worker","encoder","checkpoint","engine","evaluation","compare","prepare","storage","ledger")
+WORKER = ("worker","resume","artifacts","encoder","checkpoint","engine","evaluation","compare","prepare","storage","ledger")
 SERVER = ("mount","jobs","storage","prepare","ledger","worker")
 
 
