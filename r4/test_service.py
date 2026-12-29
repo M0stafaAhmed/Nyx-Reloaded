@@ -86,8 +86,12 @@ class Service(unittest.TestCase):
         self.assertEqual(self.service.history()["jobs"][0]["state"],"cancelled")
 
     def test_interrupt(self):
-        with connect(self.service.path) as db:
-            db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",("j","training",b"{}",0,"me"))
+        db=connect(self.service.path)
+        try:
+            with db:
+                db.execute("INSERT INTO jobs VALUES(?,?,?,?,?)",("j","training",b"{}",0,"me"))
+        finally:
+            db.close()
         restart=Jobs(self.home,"me",lambda:False)
         self.assertEqual(restart.history()["jobs"][0]["state"],"interrupted")
         with self.assertRaisesRegex(ValueError,"insufficient"):
