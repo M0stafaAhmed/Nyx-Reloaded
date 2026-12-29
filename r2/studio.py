@@ -10,14 +10,15 @@ from .turn import Blocked, begin, digest
 
 
 class LocalEngine:
-    def __init__(self, port=55547, *, stream=False):
+    def __init__(self, port=55547, *, stream=False, headers=None):
+        self.headers=dict(headers or {})
         self.stream = stream
         self.port = port
 
     def __call__(self, route, body):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=240)
         try:
-            conn.request("POST", route, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            conn.request("POST", route, json.dumps(body).encode(), {**self.headers,"Content-Type": "application/json"})
             res = conn.getresponse()
             if res.status != 200:
                 raise Blocked(f"{route} HTTP {res.status}")
@@ -80,8 +81,17 @@ class StudioTurn:
             raise Blocked("missing rendered user input")
         return text
 
-    def prepare(self, exchanges=()):
-        body = deepcopy(self._body)
+    def prepare(self, exchanges=(), *, native=None):
+        body = deepcopy(self._body if native is None else native)
+        if native is not None:
+            if exchanges or body.get("continue_final_message") or body.get("model","Prometheus")!="Prometheus":
+                raise Blocked("unsupported native continuation")
+            body.setdefault("model","Prometheus")
+            if type(body.get("max_tokens")) is not int or body["max_tokens"]<=0:
+                raise Blocked("missing native output budget")
+            if self.turn.files and any(m.get("reasoning_content") in self.turn.files
+                                       for m in body["messages"]):
+                raise Blocked("duplicate method prefill")
         for call, result in deepcopy(tuple(exchanges)):
             if (call.get("role") != "assistant" or result.get("role") != "tool"
                     or not isinstance(result.get("content"), str)
