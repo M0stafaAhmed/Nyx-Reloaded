@@ -151,7 +151,7 @@ def preview(source, catalog_bytes, seed):
             prompt = " ".join(unicodedata.normalize("NFKC", record["prompt"]).casefold().split())
             groups["prompt:" + prompt].append(key)
             if family:
-                groups["family:" + family.strip().casefold()].append(key)
+                groups["family:" + " ".join(unicodedata.normalize("NFKC", family).casefold().split())].append(key)
             rows.append(dict(record, id=key, line=line))
         except ValueError as exc:
             raise ValueError(f"line {line}: {exc}") from exc
