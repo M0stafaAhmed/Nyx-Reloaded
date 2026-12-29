@@ -24,7 +24,11 @@ class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
-        self.rows = [dict(prompt=f"hi {i}", decision="direct", family=f"f{i}") for i in range(20)]
+        prompts = ["Hello","Thanks","Goodbye","Welcome","Good morning","تمام","حاضر",
+                   "Great","See you tomorrow","Much appreciated","Good evening","You're welcome",
+                   "Nice to meet you","All clear","Hello again","Hi Alice","Talk later",
+                   "Cheers","Got it","شكرا"]
+        self.rows = [dict(prompt=p, decision="direct", family=f"f{i}") for i,p in enumerate(prompts)]
 
     def test_replay_and_history(self):
         first = commit(self.db, self.rows)
