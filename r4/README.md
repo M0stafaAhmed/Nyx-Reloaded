@@ -1,35 +1,38 @@
-# R4 · Training components
+# R4 · Decision training in isolated Studio
 
-Diagnostic work on feature/r4-training, based on b363feef. No weights, runtime hooks, serving changes or activation. The preview requires Python 3.12 with its standard library. Run from the project root.
+Branch `feature/r4-training`, based on R3 `b363feef`. See [acceptance evidence](EVIDENCE.md). A completed diagnostic job leaves serving unchanged and cannot activate itself. R4 remains open for workstation and independent release evidence.
 
-~~~powershell
-python -m unittest discover -s r4 -v
-python r4/prepare.py dataset.jsonl --catalog catalog/subdomains.json --seed 42 --output preview.json
-~~~
+## Using the panel
 
-Point --catalog at the AI-Thinking registry. Studio will eventually provide it and the seed. The preview contains source text, so keep it private. Choose a fresh output path. Each invocation reads one session only. Ten files mean ten separate sessions. The program never writes to the input or replaces an existing output. No weights are inherited.
+In the staged Studio instance sign in as the configured owner and reload once. Open **NYX training**, choose **one** UTF-8 JSONL file and preview the proposed split. Check the labels and the family links, enter the observable justification and confirm only if all examples are approved for this use. Edit or remove disputed examples before confirming the batch. A new run starts from the pinned base and fresh heads. The reference picker compares against an earlier compatible diagnostic checkpoint without inheriting its weights. The separate resume control restores a complete epoch only for a matching interrupted job. Keep split and training seeds separate.
 
-Draft schema nyx.author/1 uses prompt and decision. Use methods for selected, missing for uncertain and uncovered for incomplete. For incomplete, methods may cover a subset. Optional context uses role and text. Give translations and paraphrases a common family. Advanced requirements replace methods using contract §8.1. The registry checks membership only. Original method digests, lifecycle status, reviewer identity and permission must be checked before training.
+Use Save copy with a new name or explicitly overwrite an existing draft. Reopening never starts training. History shows the run ID, elapsed time, problems and verdict. Better, Worse and Same apply to matched diagnostic routing cases only. Can't compare yet means no defensible comparison. A failed job has a private worker.log in its run directory. Job files contain source data. Keep the whole training profile private and reuse the same profile across sessions so the exclusion ledger remains available.
 
-Preview groups link declared families and normalized identical prompts transitively. The split is provisional, allocating roughly 5 percent per non-training partition with at least one group each if seven groups exist. It does not verify semantic siblings, historical exclusions, partition-specific eligibility or slice coverage. All rows remain drafts. No preview is a release manifest.
+## Workstation check from repository root
 
-The action helper covers clean prefixes and flags contradictions for review. Complex overlapping alternatives and recovery states still need reviewed traces. The loss function is a numerical reference for the differentiable trainer. It never treats unjudged IDs as negatives. The independent coverage oracle and paired family bootstrap consume already scored cases. Comparison inputs require external checks for matching evidence and passed guardrails. Diagnostic verdicts do not imply promotion.
-
-Still open under contract §§4 and 8–10: Studio job lifecycle and review, complete lineage and final split verification, verified pristine base and tokenizer, production training and calibration, independent controls, final limits and hardware evidence, export and restoration. D01–D06 remain open. No R3 acceptance or R2-B binding implied.
-
-Rollback by returning to the unchanged R3 branch. No project data migration required.
-
-## Reviewed CPU diagnostic path · 2026-12-29
-
-The full test suite now needs the CPU dependencies in requirements-cpu.txt. In an isolated Python 3.12 environment install the matching torch build from the PyTorch CPU index first, then install the remaining pins. These are direct test dependencies, not a verified Windows release lock. No external model is downloaded by the tests.
+Use an isolated Python 3.12 environment. The direct dependencies in requirements-cpu.txt were tested on Linux. Install the CPU torch wheel from the PyTorch CPU index first. Never change the serving environment to install trainer packages. The Studio backend needs its own FastAPI and psutil. The operator check requires a clean feature branch, a separate original Studio checkout at tree 14b9250e2b42d28701151d854f2e5dfc380b800e, an AI-Thinking checkout, an existing R2 owner profile and a new sibling output directory. Verify local paths before use. Example variables represent local paths.
 
 ~~~powershell
-python -m unittest discover -s r4 -v
+& $TrainingPython -m unittest discover -s r4 -v
+& $TrainingPython r4/verify_workstation.py --studio $StudioSource --studio-python $StudioPython --thinking $ThinkingCheckout --profile $OwnerProfile --output $NewDirectory --frontend
 ~~~
 
-1. Studio's future review screen must bind the exact preview digest to reviewer identity, source permissions, locale, family review and per-case rationale. Call ledger.freeze with one SQLite connection to the same private history database for all sessions. It transactionally saves a deterministic reviewed snapshot. A protected match or conflicting prior allocation quarantines the family. This covers normalized prompt and explicit family matches since the ledger began. It cannot detect every semantic sibling, recover forgotten history or substitute for importing historical exclusions. Unresolved review quarantines the entire family. No other session's examples enter the training batch.
-2. LocalEncoder expects a trusted external pin containing source, 40-character revision, license, kind and exact filename to SHA-256 mapping for an unsharded local safetensors encoder. It copies and checks the pinned files, loads offline and rejects mismatched weights and oversized requests. Declaring upstream in metadata does not establish authenticity. The owner base, tokenizer, license and pooling strategy must still be independently verified. Never derive trusted pins from unverified local files.
-3. engine.fit consumes approved training rows by session ID. It freezes the encoder and initializes two new CPU float32 heads. With batch size one it optimizes necessity and valid action mass along one seeded legal trace per example per epoch. Only terminal choices and reviewed negatives compete with positive method labels. No previous head or optimizer state is loaded. predict is uncalibrated and cannot serve Studio. Cancellation raises Interrupted. Caller owns the isolated process and must not publish a cancelled run.
-4. checkpoint.save stages, reopens and verifies all tensors before publishing a diagnostic safetensors file via a same-volume hard link. Existing files are never replaced. Use a private directory on a filesystem supporting hard links. Store the returned hash independently. checkpoint.reopen checks bytes, registry and encoder bindings. These files have no activation authority or resumable optimizer state.
+The verifier reads D:\NYX\decision\models by default. Use --base for a separate pristine directory if needed. It checks the hashes of six upstream files from [the pinned revision](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1/tree/1427fd652930e4ba29e8149678df786c240d8825). It never downloads an alternative or changes those files. A mismatch stops setup. Output includes workstation.json, acceptance.log, training, fixture and studio-copy. The optional --frontend flag runs npm ci and the pinned build in the disposable copy. The checker does not start Studio. Supply the existing NYX_R2_PROFILE and set NYX_R4_HOME to the new training directory only for that copy. Launch the staged copy with the existing isolated Studio workflow. Do not point the original installation at it.
 
-The test-only four-case corpus has no evaluation families. Its purpose is to assert optimizer updates, deterministic replay, masked gradients and cancellation. No performance or release conclusion follows. These components do not implement the Studio review screen, job supervisor, deployment path, final split eligibility, calibration or independent end-task evaluation.
+Use a single backend process. The gate checks active generation and rejects competing HTTP mutations during training. Finish any existing generation and native jobs before starting. The coordinator never unloads managed or unmanaged servers. If insufficient RAM remains it refuses the job. Restoration is recorded separately as no unload requested. WebSockets, external processes, managed unload and restore, and full native job coordination still require operator validation. Keep CPU workers on the staged profile only.
+
+## Inputs, evaluation and recovery
+
+The authoring format uses prompt and decision. Add methods for selected, missing for uncertain, uncovered for incomplete, and context when needed. Use family for translations, paraphrases and sibling variations. Alternative acceptable sets use requirements instead of methods. The review ledger links identical prompts, numbered variations and declared families. It quarantines unresolved families or protected overlaps. Semantic aliases beyond those links and historical partitions absent from the ledger require review. Never import previous protected data as a fresh dataset.
+
+The provisional 70/5/5/5/5/5/5 allocation applies at 100 independent groups. Small sets can leave required partitions empty. The service accepts diagnostic runs only. Each job snapshots its code hashes, split, source, catalog and plan before fitting. One CPU encoder is frozen. The single-logit scoring head is discarded. Training statistics standardize the features for two fresh heads. Validation family loss selects the epoch. Temperature fitting uses calibration cases. Uncertainty rejection thresholds remain unset pending cost evidence. Calibration scores alone do not authorize deployment.
+
+Optional --plan is an operator setup input, never another dataset. Without measured limits no comparative verdict is issued. The supported plan keys are primary=family_accuracy, uncertainty=paired_bootstrap_95, tie=equivalence_band, margin, minimum, minimum_slice, max_drop, false_direct_max, activation_max, p95_ms and peak_bytes. Set limits from actual hardware and acceptable errors before seeing final cases. Never use a test fixture plan as release policy. Repeated synthetic rows cannot establish deployment quality.
+
+CPU checkpoints are staged, hashed and reopened by a separate interpreter. Recovery state stays in private SQLite storage. The dataset, review, sources, settings and code must match. For offline inspection run the following.
+
+~~~powershell
+& $TrainingPython r4/audit.py $TrainingHome $JobId --require-release
+~~~
+
+Exit 2 indicates a blocked diagnostic release. A nonzero failure also occurs for corrupt evidence. Shadow approval, continuity-copy and rollback primitives are offline only. No production activation endpoint exists. Roll back the test environment by closing the isolated copy and returning to unchanged R3. Retain its training directory for the exclusion history.
