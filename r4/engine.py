@@ -25,11 +25,17 @@ class Heads(nn.Module):
         self.labels = self.methods + TERMINALS
         self.index = {name: i for i, name in enumerate(self.labels)}
         check(methods and len(self.labels) == len(self.index), "invalid vocabulary")
+        self.register_buffer("center", torch.zeros(width))
+        self.register_buffer("scale", torch.ones(width))
         self.necessity = nn.Linear(width, 3)
         self.next_action = nn.Sequential(nn.Linear(width + len(methods), width),
                                          nn.GELU(), nn.Linear(width, len(self.labels)))
 
+    def transform(self, feature):
+        return ((feature-self.center)/self.scale).clamp(-6.,6.)
+
     def logits(self, feature, prefix):
+        feature = self.transform(feature)
         mask = feature.new_zeros(len(self.methods))
         for name in prefix:
             mask[self.index[name]] = 1
@@ -45,7 +51,7 @@ def masked_loss(scores, positives, negatives):
 def objective(heads, feature, target, rng):
     status = target["status"]
     classification = nn.functional.cross_entropy(
-        heads.necessity(feature), torch.tensor(CLASS[status]))
+        heads.necessity(heads.transform(feature)), torch.tensor(CLASS[status]))
     if status == "direct":
         return classification
     prefix, losses = [], []
@@ -92,6 +98,17 @@ def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None,
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(seed)
         heads = Heads(encoder.width, registry(catalog_bytes))
+        # Estimate statistics on training inputs only, once per fresh session.
+        for row in rows:
+            if cancel.is_set():
+                raise Interrupted()
+            vector(row)
+        values = torch.stack([cache[r["id"]] for r in rows])
+        check(values.dtype==torch.float32 and values.device.type=="cpu"
+              and torch.isfinite(values).all(), "invalid training features")
+        heads.center.copy_(values.mean(0))
+        std=values.std(0,correction=0)
+        heads.scale.copy_(std.clamp_min(max(.0001,float(std.mean())*.1)))
         optimizer = torch.optim.AdamW(heads.parameters(), lr=rate)
         if recovery:
             history=recovery.restore(heads,optimizer,rows,rng)
@@ -146,7 +163,7 @@ def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None,
 @torch.no_grad()
 def predict(heads, feature):
     """Raw diagnostic prediction. No calibrated confidence or generation."""
-    decision = heads.necessity(feature).argmax().item()
+    decision = heads.necessity(heads.transform(feature)).argmax().item()
     if decision != 1:
         return ("direct" if decision == 0 else "uncertain"), []
     prefix = []
