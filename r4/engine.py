@@ -70,7 +70,7 @@ def request_text(row):
                       ensure_ascii=False, separators=(",", ":"))
 
 
-def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None):
+def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None, recovery=None, validate=False):
     """Fresh CPU heads on frozen contextual embeddings. Never loads a prior head."""
     from prepare import digest, registry
     rows = training_rows(db, session)
@@ -80,18 +80,29 @@ def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None)
     cancel = cancel or Event()
     rng = random.Random(seed)
     history = []
+    validation = [r for r in meta["rows"] if validate and r["partition"]=="validation"]
+    validation_losses, best, best_epoch = [], None, None
+    # This private cache is discarded with the job. Never reuse features between sessions.
+    cache = {}
+    def vector(row):
+        if row["id"] not in cache:
+            with torch.no_grad():
+                cache[row["id"]]=encoder(request_text(row))
+        return cache[row["id"]]
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(seed)
         heads = Heads(encoder.width, registry(catalog_bytes))
         optimizer = torch.optim.AdamW(heads.parameters(), lr=rate)
-        for _ in range(epochs):
+        if recovery:
+            history=recovery.restore(heads,optimizer,rows,rng)
+            validation_losses,best,best_epoch=recovery.validation
+        for _ in range(len(history),epochs):
             rng.shuffle(rows)
             total = 0.
             for row in rows:
                 if cancel.is_set():
                     raise Interrupted()
-                with torch.no_grad():
-                    feature = encoder(request_text(row))
+                feature = vector(row)
                 check(feature.device.type == "cpu" and feature.dtype == torch.float32
                       and feature.shape == (encoder.width,) and torch.isfinite(feature).all(),
                       "invalid encoder output")
@@ -105,8 +116,27 @@ def fit(db, session, encoder, catalog_bytes, *, epochs, seed, rate, cancel=None)
                 optimizer.step()
                 total += loss.item()
             history.append(total / len(rows))
+            if validation:
+                by_family = {}
+                with torch.no_grad():
+                    for row in validation:
+                        if cancel.is_set():
+                            raise Interrupted()
+                        vloss=objective(heads,vector(row),row["target"],random.Random(seed))
+                        check(torch.isfinite(vloss),"nonfinite validation loss")
+                        by_family.setdefault(row["group_id"],[]).append(vloss.item())
+                score=sum(sum(v)/len(v) for v in by_family.values())/len(by_family)
+                if not validation_losses or score<min(validation_losses):
+                    best_epoch=len(history)
+                    best={k:v.detach().clone() for k,v in heads.state_dict().items()}
+                validation_losses.append(score)
+            if recovery:
+                recovery.validation=(validation_losses,best,best_epoch)
+                recovery.save(heads,optimizer,history,rows,rng)
+        if best is not None:
+            heads.load_state_dict(best)
         check(all(torch.isfinite(p).all() for p in heads.parameters()), "nonfinite weights")
-    return heads.eval(), dict(loss=history, rows=len(rows), device="cpu",
+    return heads.eval(), dict(loss=history,validation_loss=validation_losses,best_epoch=best_epoch, rows=len(rows), device="cpu",
                               precision="float32", promotable=False, session=session,
                               base_kind=encoder.kind, encoder_sha256=encoder.identity,
                               catalog_sha256=digest(catalog_bytes), seed=seed, rate=rate,
