@@ -5,7 +5,7 @@ import re
 import tempfile
 
 import torch
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 from prepare import check, string, digest, canonical
 
 
@@ -35,9 +35,17 @@ class LocalEncoder:
                           f"base digest mismatch: {name}")
             opts = dict(local_files_only=True, trust_remote_code=False)
             self.tokenizer = AutoTokenizer.from_pretrained(tmp, **opts)
-            self.model, info = AutoModel.from_pretrained(
+            cross = pin.get("architecture") == "single-logit"
+            loader = AutoModelForSequenceClassification if cross else AutoModel
+            model, info = loader.from_pretrained(
                 tmp, use_safetensors=True, output_loading_info=True, **opts)
             check(not any(info.values()), "incompatible base weights")
+            if cross:
+                check(model.config.num_labels == 1 and model.base_model is not model,
+                      "expected separable single-logit encoder")
+                self.model = model.base_model
+            else:
+                self.model = model
         self.model.float().eval().requires_grad_(False)
         config = self.model.config
         check(not config.is_decoder and not config.is_encoder_decoder, "expected encoder")
