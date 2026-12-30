@@ -111,7 +111,7 @@ def materialize(row,mode,catalog,data):
     return {**row,"questions":{k:{**q,"instructions":prompt}}}
 
 
-def parse(raw, catalog):
+def parse(raw, catalog, *, mixed=False):
     rows, seen = [], set()
     for n, line in enumerate(raw.decode("utf-8-sig").split("\n"), 1):
         if not line.strip():
@@ -138,7 +138,9 @@ def parse(raw, catalog):
                 require(type(g[k]) is bool, f"{k}: gold must be JSON true or false")
             require((g["route"]=="selected")==any(v is True for v in g.values()),
                     "contradictory or partial coverage")
-            require(not rows or list(rows[0]["questions"])==list(q)
+            if mixed:
+                require(not rows or rows[0]["questions"]["route"]==route, "route schema drift")
+            require(mixed or not rows or list(rows[0]["questions"])==list(q)
                     and rows[0]["questions"]==q, "candidate schema drift")
             rows.append(x)
         except (ValueError,TypeError) as exc:
@@ -156,8 +158,8 @@ SIBLINGS = ((1,2,17),(5,6,7,30,43,54,56),(8,9,20),(22,44,52,80),
             (74,84),(72,77,85),(91,92,93,94,96))
 
 
-def plan(raw, catalog, seed=3407, links=()):
-    rows = parse(raw,catalog)
+def plan(raw, catalog, seed=3407, links=(), *, mixed=False):
+    rows = parse(raw,catalog,mixed=mixed)
     parents = list(range(len(rows)))
     def root(i):
         while parents[i]!=i:
@@ -249,10 +251,23 @@ def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status,
     catalog,data,metadata=sources(Path(__file__).parent)
     status(f"NYX: {len(catalog)} verified IDs, mode {metadata['mode']}")
     raw=Path(path).read_bytes()
-    source,a,b,receipt=plan(raw,catalog,seed)
+    profile=json.loads((Path(__file__).parent/"nyx_sources.json").read_text(encoding="utf8"))
+    replay=profile.get("replay")
+    if replay:
+        require(metadata["mode"]=="description", "pooled runs require description mode")
+        source=parse(raw,catalog,mixed=True)
+        require(digest(canonical(source))==replay["rows_sha256"],
+                "select the protected replay file printed by stage or restart without -Replay")
+        source,a,b,receipt=plan(raw,catalog,seed,links=replay["links"],mixed=True)
+        receipt["replay"]=replay
+    else:
+        source,a,b,receipt=plan(raw,catalog,seed)
     require(canonical(source)==canonical(rows),"source changed or sliced")
     receipt.update(metadata)
-    receipt["question_map_sha256"]=digest(canonical(source[0]["questions"]))
+    maps=sorted({digest(canonical(x["questions"])) for x in source})
+    receipt["question_map_hashes"]=maps
+    if len(maps)==1:
+        receipt["question_map_sha256"]=maps[0]
     # Partition before changing instructions. Both arms see identical source families.
     def render(part):
         return [(i,materialize(row,metadata["mode"],catalog,data)) for i,row in part]
