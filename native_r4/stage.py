@@ -40,7 +40,72 @@ def patch(source):
 OLD="54e8769eb48e2f518870a3a59a5b5d1e866ae0d6a3073a1da644f79902dff75a"
 
 
-def upgrade(root, registry, methods=None):
+def replay_file(raw, outputs, registry, methods):
+    """Rebuild from original receipt-bound sources, never the unfiltered merge."""
+    import re
+    from collections import defaultdict
+    import nyx_prepare as nyx
+    from compare import key, read_run
+    catalog,_=nyx.registry_snapshot(registry)
+    descriptions,_=nyx.descriptions(methods,catalog)
+    sources={}
+    for n in range(1,11):
+        data=(raw/f"Qwen_dataset_train-UnSl-{n}.jsonl").read_bytes()
+        sources[nyx.digest(data)]=n,nyx.parse(data,catalog)
+    nyx.require(len(sources)==10,"duplicate source files")
+    blocked=set()
+    families=defaultdict(set)
+    runs={}
+    for path in sorted(outputs.glob("*/nyx-preparation.json")):
+        matches=re.findall(r"nyx-reloaded-v(\d+)_(\d+)",path.parent.name,re.I)
+        if not matches or not 2<=int(matches[-1][0])<=11:
+            continue
+        n,rows,members,_=read_run(path,sources)
+        runs[path.parent.name]=n
+        for row,m in zip(rows,members):
+            k=key(row["state"])
+            families[path.parent.name,m["family_root"]].add(k)
+            if m["partition"]=="dev":
+                blocked.add(k)
+    nyx.require(set(runs.values())==set(range(1,11)), "missing historical receipts")
+    while True:
+        count=len(blocked)
+        for group in families.values():
+            if group & blocked:
+                blocked.update(group)
+        if len(blocked)==count:
+            break
+    selected={}
+    for n,rows in sources.values():
+        for row in rows:
+            k=key(row["state"])
+            if k in blocked:
+                continue
+            nyx.require(k not in selected, "ambiguous repeated request in replay")
+            for q in row["questions"]:
+                nyx.require(q=="route" or q in descriptions,"missing description "+q)
+            selected[k]=row
+    keys=sorted(selected,key=lambda k:nyx.digest(k.encode()))
+    index={k:i for i,k in enumerate(keys,1)}
+    links=[sorted(index[k] for k in group) for group in families.values()
+           if len(group)>1 and group.isdisjoint(blocked)]
+    # Preserve original field order, especially choice options.
+    payload=b"".join((json.dumps(selected[k],ensure_ascii=False,allow_nan=False)+"\n").encode()
+                     for k in keys)
+    rows,train,dev,_=nyx.plan(payload,catalog,links=links,mixed=True)
+    target=raw.parent/("NYX-Replay-"+nyx.digest(payload)[:12]+".jsonl")
+    if target.exists():
+        nyx.require(target.read_bytes()==payload,"existing replay file differs")
+    else:
+        with target.open("xb") as handle:
+            handle.write(payload)
+    print("UPLOAD:",target,flush=True)
+    print(len(rows),"requests;",len(train),"train and",len(dev),"new dev decisions",flush=True)
+    return dict(rows_sha256=nyx.digest(nyx.canonical(rows)),links=links,
+                excluded_keys=len(blocked),source_hashes=sorted(sources))
+
+
+def upgrade(root, registry, methods=None, replay=None):
     """Refresh only the verified existing R4 overlay. Keep a rollback copy."""
     from nyx_prepare import configure
     from datetime import datetime, timezone
@@ -58,9 +123,11 @@ def upgrade(root, registry, methods=None):
     code=(HERE/"nyx_prepare.py").read_bytes()
     compile(code,str(target),"exec")
     existing=target.read_bytes()
-    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest() not in {OLD,"07db51bfb62ae8ebe56fc2befb683cd971d9fa10be122c27183ea3cecaa2095f"}:
+    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest() not in {OLD,"e7e8dc28f76511c9b754989cd21411d7b028327748bceccc365ab52df8604cf8","07db51bfb62ae8ebe56fc2befb683cd971d9fa10be122c27183ea3cecaa2095f"}:
         raise ValueError("Local preparation edits detected. Preserve them and stage a fresh export.")
     cfg=configure(registry,methods)
+    if replay is not None:
+        cfg["replay"]=replay_file(replay,Path.home()/".unsloth/studio/outputs",registry,methods)
     settings=json.dumps(cfg,indent=2).encode()
     if existing==code and profile.exists() and profile.read_bytes()==settings:
         print("NYX registry configuration is current")
@@ -121,7 +188,10 @@ if __name__=="__main__":
     cli.add_argument("--methods",type=Path)
     cli.add_argument("--upgrade",action="store_true",help="Existing R4 export, stop Studio first")
     cli.add_argument("--source",type=Path,help="Export a new pinned Studio tree from Git")
+    cli.add_argument("--replay",type=Path,help="Original ten-file directory for protected replay")
     args=cli.parse_args()
+    if args.replay and not args.upgrade:
+        cli.error("--replay requires --upgrade")
     if args.registry is None:
         args.registry=HERE/"nyx_catalog.json"
         if not args.registry.is_file():
@@ -132,7 +202,7 @@ if __name__=="__main__":
     if args.upgrade and args.source:
         cli.error("--source and --upgrade cannot be combined")
     if args.upgrade:
-        upgrade(args.export,args.registry,args.methods)
+        upgrade(args.export,args.registry,args.methods,args.replay)
     elif args.source:
         spec=importlib.util.spec_from_file_location("studio_export",HERE.parent/"r2"/"overlay.py")
         exporter=importlib.util.module_from_spec(spec)
