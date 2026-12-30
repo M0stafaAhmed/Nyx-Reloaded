@@ -175,3 +175,37 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.engine._llama_post_json=trim
         out=apply(self.engine,self.body,self.event)
         self.assertEqual(out["messages"][-1]["reasoning_content"],"trusted procedure\n")
+
+    async def test_gemma_native_channel(self):
+        for initial in ("", "<|channel>thought\n"):
+            for defect in ("", "nested", "closed", "dropped"):
+                attempts=[]
+                def template(path,body):
+                    if path=="/tokenize":
+                        self.assertEqual(body["content"],prefix+"<|channel>thought\ntrusted procedure")
+                        return {"tokens":[1,2]}
+                    prefix_local=prefix
+                    last=body["messages"][-1]
+                    if last["role"]!="assistant":
+                        return {"prompt":prefix_local+initial}
+                    attempts.append(last)
+                    text=last["reasoning_content"]
+                    if defect=="nested":
+                        text="<think>"+text
+                    if defect=="closed":
+                        text+="<channel|>"
+                    if defect=="dropped":
+                        return {"prompt":prefix_local+text}
+                    return {"prompt":prefix_local+"<|channel>thought\n"+text}
+                prefix="<|turn>user\nrequest<turn|>\n<|turn>model\n"
+                self.engine._llama_post_json=template
+                apply=await self.bind()
+                if defect:
+                    with self.assertLogs("nyx.chat",level="WARNING"):
+                        self.assertIs(apply(self.engine,self.body,self.event),self.body)
+                else:
+                    out=apply(self.engine,self.body,self.event)
+                    self.assertTrue(out["continue_final_message"])
+                    self.assertFalse(out["add_generation_prompt"])
+                    self.assertEqual(out["messages"][-1],attempts[0])
+                self.assertEqual(attempts,[dict(role="assistant",content="",reasoning_content="trusted procedure")])
