@@ -109,7 +109,7 @@ def dispatch(turn, backend, payload, cancel):
                       continue_final_message=True, add_generation_prompt=False)
         if type(original) is int and original >= turn._context:
             result["max_tokens"] = turn._context - prepared.tokens
-        print(f"NYX | prefill verified | tokens={prepared.tokens} sha256={prepared.render_sha256}",flush=True)
+        print(f"NYX | prefill verified | tokens={prepared.tokens} sha256={prepared.render_sha256} channel={prepared.channel}",flush=True)
     except Exception as exc:
         warn(str(exc) if isinstance(exc,Blocked) else type(exc).__name__)
         result = payload
