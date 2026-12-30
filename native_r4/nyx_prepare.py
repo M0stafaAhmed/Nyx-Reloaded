@@ -31,6 +31,12 @@ def unique(pairs):
 def registry_snapshot(path):
     raw = Path(path).read_bytes()
     doc = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    # Only accept the verified projection for the flat snapshot format.
+    # For a newer inventory pass the authoritative subdomains.json instead.
+    if Path(path).name=="nyx_catalog.json" and isinstance(doc,dict) and "subdomains" not in doc:
+        expected="cb14d226070189d0f7fafc19dce1292e2f749863245f78b2254e3941f2c510d0"
+        require(digest(canonical(doc))==expected, "unverified snapshot: use --registry subdomains.json")
+        return doc,digest(raw)
     require(isinstance(doc,dict) and isinstance(doc.get("subdomains"),list),
             "expected the AI-Thinking subdomains.json registry")
     seen, catalog = set(), {}
