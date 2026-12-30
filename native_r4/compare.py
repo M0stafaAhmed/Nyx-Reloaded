@@ -92,6 +92,48 @@ def collect(raw, outputs, catalog):
     return sorted(candidates), kept
 
 
+def pair_pool(raw, outputs, catalog, b1k=None):
+    """Use the original historical pool minus requests exposed in B1K training."""
+    candidates, historical = collect(raw, outputs, catalog)
+    v11 = [c for c in candidates if c[0] == 11]
+    check(len(v11) == 1, "need exactly one V11 run")
+    paths = [b1k/"nyx-preparation.json"] if b1k else [
+        p for p in outputs.glob("*/nyx-preparation.json")
+        if re.search(r"nyx-reloaded-b1k(?:_\d+)?$", p.parent.name, re.I)]
+    check(len(paths) == 1, "specify --b1k with the exact B1K output directory")
+    path, = paths
+    receipt = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=nyx.unique)
+    # Match by state digest, independent of merge order, line endings and key order.
+    original = {}
+    for n in range(1, 11):
+        data = (raw/f"Qwen_dataset_train-UnSl-{n}.jsonl").read_bytes()
+        for row in nyx.parse(data, catalog):
+            h = nyx.digest(row["state"].encode())
+            check(h not in original, "ambiguous original state")
+            original[h] = row
+    members = sorted(receipt["members"], key=lambda m:m["row"])
+    check(len(members) == receipt["source_rows"] == len(original)
+          and {m["state_sha256"] for m in members} == set(original),
+          "B1K request inventory differs from the ten files")
+    counts = Counter()
+    train, dev, families = set(), set(), defaultdict(set)
+    for i, m in enumerate(members, 1):
+        split = m["partition"]
+        check(m["row"] == i and split in ("train","dev")
+              and 1 <= m["family_root"] <= len(members), "invalid B1K receipt")
+        row = original[m["state_sha256"]]
+        counts[split] += len(row["gold"])
+        families[m["family_root"]].add(split)
+        (dev if split == "dev" else train).add(key(row["state"]))
+    check(all(len(x)==1 for x in families.values()), "B1K split family")
+    check(all(counts[k] == receipt[k] > 0 for k in ("train","dev")), "B1K count mismatch")
+    kept = [(n,r) for n,r in historical if key(r["state"]) in dev - train]
+    print("B1K:",path.parent.name, "| common dev:",len(kept),"of",len(historical),
+          "| excluded:",len(historical)-len(kept), flush=True)
+    check(kept, "no common held-out requests")
+    return v11 + [(0,0,"B1K",path.parent,receipt)], kept
+
+
 def score(parts, predictions):
     hits = defaultdict(list)
     route = tp = fp = fn = 0
@@ -140,10 +182,15 @@ def main():
     parser.add_argument("--outputs", type=Path, default=Path.home()/".unsloth/studio/outputs")
     parser.add_argument("--studio", type=Path, default=Path(r"D:\NYX\source\Nyx-R4-native-01"))
     parser.add_argument("--audit-only", action="store_true")
+    parser.add_argument("--pair", action="store_true", help="Compare V11 and B1K on common historical dev requests")
+    parser.add_argument("--b1k", type=Path, help="Explicit B1K run directory (implies --pair)")
     args = parser.parse_args()
     catalog, _ = nyx.registry_snapshot(HERE/"nyx_catalog.json")
     data, sha = nyx.descriptions(HERE/"methods.json", catalog)
-    candidates, kept = collect(args.raw, args.outputs, catalog)
+    if args.pair or args.b1k:
+        candidates, kept = pair_pool(args.raw, args.outputs, catalog, args.b1k)
+    else:
+        candidates, kept = collect(args.raw, args.outputs, catalog)
     parts = []
     for i, (_, row) in enumerate(kept):
         for k, question in row["questions"].items():
