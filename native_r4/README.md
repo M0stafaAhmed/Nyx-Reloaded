@@ -4,22 +4,22 @@ Contract v2.2 D01–D03 / S02 development, awaiting operator verification. No mo
 
 ## Registry upgrade for the existing R4 export
 
-Close Studio and all training workers. Use the checked-out scripts from feature/native-r4 and a trusted local AI-Thinking catalog. Never supply a checkpoint or a dataset in place of the registry. Keep private data out of Git.
+Close Studio and all training workers. Use the checked-out scripts from feature/native-r4 with the adjacent nyx_catalog.json and methods.json. The snapshot is pinned by canonical digest. For a newer verified inventory use --registry pointing to AI-Thinking/catalog/subdomains.json and --methods for matching descriptions. Never supply a checkpoint or a dataset in place of the registry. Keep private data out of Git.
 
 ~~~powershell
-.\native_r4\catalog-launch.ps1 -Registry 'D:\NYX\source\AI-Thinking\catalog\subdomains.json'
+.\native_r4\catalog-launch.ps1
 ~~~
 
 The launcher targets the isolated Nyx-R4-native-01 directory, backs up changed preparation files, and launches Studio. Pass -Root or -Python to override paths. It leaves the frontend, weights, original data and native trainer unchanged. Run in a new PowerShell session. For rollback, stop Studio and restore nyx_prepare.py and any prior nyx_sources.json from the timestamped backup. The previous helper ignores the new profile.
 
-Use the same launch command with -Mode title and -Mode description for paired development runs. The latter reads local methods.json from the bridge directory, validates exact title prefixes against verified IDs, and pins the file hash at configuration time. Only supply trusted reviewed descriptions. A changed methods file requires reconfiguration. The default original mode keeps the incoming questions. Registry membership refreshes per job in every mode. A missing or malformed registry fails closed. The per-job nyx_catalog.json is a snapshot only.
+Use the same launch command with -Mode title and -Mode description for paired development runs. The latter reads local methods.json beside the selected catalog by default, validates exact title prefixes against verified IDs, and pins the file hash at configuration time. Only supply trusted reviewed descriptions. A changed methods file requires reconfiguration. The default original mode keeps the incoming questions. Registry membership refreshes per job in every mode. A missing or malformed registry fails closed. The per-job nyx_catalog.json is a snapshot only.
 
 Use the same pristine parent, dataset bytes, training settings, seed, registry and partitions. Check both receipts for identical membership and decision counts. The title and description variants use identical wrapping and do not change route questions or labels. Inspect actual per-item lengths. A description that cannot fit blocks the run. Do not truncate or raise the limit. Compare method precision, recall and complete method sets on independent families before adopting descriptions. Aggregate accuracy alone cannot qualify either arm. No paired results are claimed.
 
 ## New disposable build
 
 ~~~powershell
-python .\native_r4\stage.py D:\NYX\source\Nyx-R4-native-01 --source D:\NYX\source\Nyx-Reloaded-unslothAI --registry D:\NYX\source\AI-Thinking\catalog\subdomains.json
+python .\native_r4\stage.py D:\NYX\source\Nyx-R4-native-01 --source D:\NYX\source\Nyx-Reloaded-unslothAI
 ~~~
 
 Use an absent target and the pinned Git checkout. Build Studio's frontend normally before first launch. For a disposable stock export omit --source. No automatic download or legacy six-ID fallback.
