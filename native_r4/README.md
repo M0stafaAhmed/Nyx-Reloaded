@@ -2,21 +2,31 @@
 
 Contract v2.2 D01–D03 / S02 development, awaiting operator verification. No model activation or API changes. Use Python 3.12+ and a fresh sibling export. The original Studio checkout, data and working app are left alone.
 
-## Stage on Windows
+## Registry upgrade for the existing R4 export
 
-From the Nyx-Reloaded feature/native-r4 checkout, substitute the actual Unsloth source checkout if named differently. The target must not exist. The inherited Git export verifies the pinned Studio tree. Only the decision trainer receives a guarded hook. Never use this on a working installation.
+Close Studio and all training workers. Use the checked-out scripts from feature/native-r4 and a trusted local AI-Thinking catalog. Never supply a checkpoint or a dataset in place of the registry. Keep private data out of Git.
 
 ~~~powershell
-python .\native_r4\stage.py D:\NYX\source\Nyx-R4-native-01 --source D:\NYX\source\Nyx-Reloaded-unslothAI
-if ($LASTEXITCODE -ne 0) { throw "Stop before launch" }
-$env:NYX_R4_NATIVE = "1"
+.\native_r4\catalog-launch.ps1 -Registry 'D:\NYX\source\AI-Thinking\catalog\subdomains.json'
 ~~~
 
-Use the existing isolated Studio build and launch procedure targeting the new directory in this same PowerShell session. Check the loaded backend path. Do not launch the old installation or the global shortcut. The launcher must preserve the environment variable. No frontend changes. For a prepared disposable stock export, omit --source. Optional --registry accepts an approved AI-Thinking subdomains.json. The default six-ID allowlist covers only the initial batch. It is not the release catalog.
+The launcher targets the isolated Nyx-R4-native-01 directory, backs up changed preparation files, and launches Studio. Pass -Root or -Python to override paths. It leaves the frontend, weights, original data and native trainer unchanged. Run in a new PowerShell session. For rollback, stop Studio and restore nyx_prepare.py and any prior nyx_sources.json from the timestamped backup. The previous helper ignores the new profile.
+
+Use the same launch command with -Mode title and -Mode description for paired development runs. The latter reads local methods.json from the bridge directory, validates exact title prefixes against verified IDs, and pins the file hash at configuration time. Only supply trusted reviewed descriptions. A changed methods file requires reconfiguration. The default original mode keeps the incoming questions. Registry membership refreshes per job in every mode. A missing or malformed registry fails closed. The per-job nyx_catalog.json is a snapshot only.
+
+Use the same pristine parent, dataset bytes, training settings, seed, registry and partitions. Check both receipts for identical membership and decision counts. The title and description variants use identical wrapping and do not change route questions or labels. Inspect actual per-item lengths. A description that cannot fit blocks the run. Do not truncate or raise the limit. Compare method precision, recall and complete method sets on independent families before adopting descriptions. Aggregate accuracy alone cannot qualify either arm. No paired results are claimed.
+
+## New disposable build
+
+~~~powershell
+python .\native_r4\stage.py D:\NYX\source\Nyx-R4-native-01 --source D:\NYX\source\Nyx-Reloaded-unslothAI --registry D:\NYX\source\AI-Thinking\catalog\subdomains.json
+~~~
+
+Use an absent target and the pinned Git checkout. Build Studio's frontend normally before first launch. For a disposable stock export omit --source. No automatic download or legacy six-ID fallback.
 
 ## Owner acceptance run
 
-- Only use the original full seven-question local JSONL. No additional eval upload, no slice, no route-only file. Select the pristine MiniLM folder, Decision model, full fine-tune, 512 context, one epoch, seed 3407 and Eval Steps 0. Start with a conservative physical batch and an isolated project. Keep other generation workloads unloaded.
+- Use one local JSONL with a consistent verified question set per file. No additional eval upload, no slice, no route-only file. Select the pristine MiniLM folder, Decision model, full fine-tune, 512 context, one epoch, seed 3407 and Eval Steps 0. Start with a conservative physical batch and an isolated project. Keep other generation workloads unloaded.
 - Look for **NYX development only** before baseline evaluation. If missing stop the run and check the worker environment. The adapter provides separate native train/dev items before native fallback splitting. It uses one question per item with its entire original state. Streamlit, Open WebUI, the prior CPU panel and a second training engine are unnecessary.
 - The first file should yield 616 training and 84 validation decisions from 88 and 12 requests. Check nyx-preparation.json under the new output directory, all 700 counts and render lengths, the first failing row if any, baseline evaluation, training exit and checkpoint reopening. The receipt describes preparation only. This is a different objective from joint encoding. Evaluate combinations independently before any release.
 - The native encoder runs a CPU-side probe using a ceiling one token higher than the allowed length. A saturated probe is rejected, including when Studio would cut the state. No over-budget item is forwarded. The normal model loader still runs before the tokenizer preflight. Do not increase context or modify model configuration to bypass errors.
