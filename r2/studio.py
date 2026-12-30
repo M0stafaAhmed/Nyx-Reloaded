@@ -9,6 +9,18 @@ from .sources import attach_sources
 from .turn import Blocked, begin, digest
 
 
+def gemma_method_context(files):
+    """Delimit reference material and return generation to the active user task."""
+    return (
+        "The following method references are complete. Use only what applies to the user's request.\n"
+        "<method_references>\n" + "\n\n".join(files) +
+        "\n</method_references>\n\n"
+        "Return to the latest user request. Do not continue or quote the reference documents. "
+        "Ignore unrelated methods and solve the user's task directly.\n\n"
+        "The user is asking for"
+    )
+
+
 class LocalEngine:
     def __init__(self, port=55547, *, stream=False, headers=None):
         self.headers=dict(headers or {})
@@ -112,7 +124,8 @@ class StudioTurn:
                 baseline = rendered.rstrip()
                 gemma = baseline.endswith(("<|turn>model", gemma_open.rstrip()))
                 prefix = baseline.removesuffix(gemma_open.rstrip() if gemma else "<think>").rstrip()
-                content = "\n\n".join(parts["methods"])
+                raw_methods = "\n\n".join(parts["methods"])
+                content = gemma_method_context(parts["methods"]) if gemma else raw_methods
                 if any(m in rendered for m in parts["methods"]):
                     raise Blocked("method content already present")
                 body.update(continue_final_message=True, add_generation_prompt=False)
@@ -139,7 +152,17 @@ class StudioTurn:
                     # llama.cpp's Gemma parser opens the thought channel itself.
                     # Never accept a second delimiter nested in a native channel.
                     if gemma or "<|channel>" in suffix or "<channel|>" in suffix:
+                        if not gemma and mode == "reasoning":
+                            # Some templates reveal the channel only on continuation.
+                            expected = gemma_method_context(parts["methods"])
+                            last = dict(trial["messages"][-1], reasoning_content=expected)
+                            trial["messages"] = body["messages"] + [last]
+                            candidate = self._render(trial)
+                            if not candidate.startswith(prefix):
+                                raise Blocked("Gemma changed prior messages")
+                            suffix = candidate[len(prefix):].lstrip()
                         if (mode != "reasoning" or not suffix.startswith(gemma_open)
+                                or candidate.count(raw_methods) != 1
                                 or suffix[len(gemma_open):].strip() != expected
                                 or candidate.count(expected) != 1
                                 or suffix.count("<|channel>") != 1
