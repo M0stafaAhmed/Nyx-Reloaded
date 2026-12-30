@@ -38,6 +38,21 @@ class Preparation(unittest.TestCase):
             with self.subTest(raw=raw),self.assertRaises(ValueError):
                 plan(raw,CAT)
 
+    def test_mixed_candidates_require_replay(self):
+        x,y=row("first"),row("second")
+        other="SUB-009-05"
+        cat={**CAT,other:"Another method"}
+        for field in ("questions","gold"):
+            y[field][other]=y[field].pop(KEY)
+        with self.assertRaisesRegex(ValueError,"candidate schema drift"):
+            plan(dataset(x,y),cat)
+        _,train,dev,_=plan(dataset(x,y),cat,mixed=True)
+        self.assertEqual(sorted((i,k) for i,r in train+dev for k in r["gold"]),
+                         sorted([(0,"route"),(0,KEY),(1,"route"),(1,other)]))
+        y["questions"]["route"]["instructions"]="Changed"
+        with self.assertRaisesRegex(ValueError,"route schema drift"):
+            plan(dataset(x,y),cat,mixed=True)
+
     def test_empty_split(self):
         with self.assertRaises(ValueError):
             plan(dataset(row("a"),row("b")),CAT,links=[(1,2)])
