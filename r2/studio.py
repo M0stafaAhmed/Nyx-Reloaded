@@ -110,15 +110,35 @@ class StudioTurn:
                 content = "\n\n".join(parts["methods"])
                 if any(m in rendered for m in parts["methods"]):
                     raise Blocked("method content already present")
-                body["messages"].append({"role": "assistant", "content": "", "reasoning_content": content})
                 body.update(continue_final_message=True, add_generation_prompt=False)
-                rendered = self._render(body)
-                if not rendered.startswith(prefix):
-                    raise Blocked("template changed prior messages")
-                suffix = rendered[len(prefix):].lstrip()
-                if (not suffix.startswith("<think>") or suffix[7:].strip() != content.strip()
-                        or rendered.count(content) != 1 or content not in suffix):
-                    raise Blocked("template did not preserve a single open method block")
+                # Probe only the renderer. Never generate tokens to try a format.
+                variants = [("reasoning", {"content": "", "reasoning_content": content})]
+                if native is not None:
+                    variants.extend([
+                        ("reasoning-only", {"reasoning_content": content}),
+                        ("explicit-open", {"content": "<think>\n" + content}),
+                    ])
+                issues = []
+                expected = content.strip()
+                for mode, fields in variants:
+                    trial = dict(body, messages=body["messages"] + [{"role": "assistant", **fields}])
+                    try:
+                        candidate = self._render(trial)
+                    except Blocked:
+                        issues.append(mode+"=rejected")
+                        continue
+                    if not candidate.startswith(prefix):
+                        issues.append(mode+"=prefix-changed")
+                        continue
+                    suffix = candidate[len(prefix):].lstrip()
+                    if (suffix.startswith("<think>") and suffix[7:].strip() == expected
+                            and candidate.count(expected) == 1):
+                        body["messages"] = trial["messages"]
+                        rendered = candidate
+                        break
+                    issues.append(f"{mode}=open:{suffix.count('<think>')},close:{suffix.count('</think>')},copies:{suffix.count(expected)}")
+                else:
+                    raise Blocked("template did not preserve methods | method prefill mismatch " + " ".join(issues))
             tokens = self._engine("/tokenize", {"model": body["model"], "content": rendered,
                                                "add_special": True, "parse_special": True}).get("tokens")
             if not isinstance(tokens, list) or any(type(n) is not int for n in tokens):
