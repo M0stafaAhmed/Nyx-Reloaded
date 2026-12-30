@@ -5,12 +5,46 @@ param(
     [string]$Methods,
     [string]$Replay,
     [switch]$Chat,
-    [string]$ThinkingRoot = 'D:\NYX\source\AI-Thinking',
+    [switch]$SyncLibrary,
+    [string]$LibraryRoot = 'D:\NYX\library\AI',
+    [string]$ThinkingRoot,
     [ValidateSet('original','title','description')][string]$Mode = 'original',
     [string]$Python = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe",
     [int]$Port = 8888
 )
 $ErrorActionPreference = 'Stop'
+if (!$ThinkingRoot) { $ThinkingRoot = Join-Path $LibraryRoot 'AI-Thinking' }
+if ($SyncLibrary) {
+    New-Item -ItemType Directory -Force -Path $LibraryRoot | Out-Null
+    $FailedRepos = @()
+    foreach ($Name in @('AI-Thinking','AI-Brain','AI-Continuity','Coding-Brain','Coding-Thinking','Coding-Chats','Coding-Work')) {
+        $Target = Join-Path $LibraryRoot $Name
+        $Url = "https://github.com/M0stafaAhmed/$Name.git"
+        Write-Host "Syncing $Name"
+        if (!(Test-Path -LiteralPath $Target)) {
+            git clone -- $Url $Target
+        } elseif (Test-Path -LiteralPath (Join-Path $Target '.git')) {
+            $Origin = git -C $Target remote get-url origin
+            if ($Origin -notin @($Url, $Url.Substring(0,$Url.Length-4), "git@github.com:M0stafaAhmed/$Name.git")) {
+                Write-Warning "Unexpected origin in $Target. Left untouched."
+                $FailedRepos += $Name
+                continue
+            }
+            git -C $Target pull --ff-only
+        } else {
+            Write-Warning "Existing folder is not a checkout. Left untouched: $Target"
+            $FailedRepos += $Name
+            continue
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Sync failed for $Name"
+            $FailedRepos += $Name
+        }
+    }
+    if ($FailedRepos.Count) { Write-Warning ("Not synced: " + ($FailedRepos -join ', ')) }
+    else { Write-Host "All seven repositories synced in $LibraryRoot" }
+    if (!$Chat) { return }
+}
 $Backend = Join-Path $Root 'studio\backend'
 $Frontend = Join-Path $Root 'studio\frontend\dist'
 foreach ($File in @($Python,$Registry,"$Backend\run.py","$Frontend\index.html")) {
