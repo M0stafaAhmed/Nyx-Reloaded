@@ -38,7 +38,21 @@ class Preparation(unittest.TestCase):
             with self.subTest(raw=raw),self.assertRaises(ValueError):
                 plan(raw,CAT)
 
-    def test_mixed_candidates_require_replay(self):
+    def test_upload_ignores_unrelated_replay(self):
+        from nyx_prepare import plan_upload,digest
+        x,y=row("first"),row("second")
+        raw=dataset(x,y)
+        choice={"rows_sha256":digest(canonical([x,y])),"links":[]}
+        self.assertEqual(plan_upload(raw,CAT,3407,choice,self.fail)[3]["replay"],choice)
+        warnings=[]
+        other=dict(choice,links=[[1,999]])
+        rows,train,dev,info=plan_upload(dataset(y,x),CAT,3407,other,warnings.append)
+        self.assertTrue(warnings)
+        self.assertEqual(rows,[y,x])
+        self.assertNotIn("replay",info)
+        self.assertEqual(len(train)+len(dev),4)
+
+    def test_mixed_candidates_upload(self):
         x,y=row("first"),row("second")
         other="SUB-009-05"
         cat={**CAT,other:"Another method"}
@@ -46,7 +60,8 @@ class Preparation(unittest.TestCase):
             y[field][other]=y[field].pop(KEY)
         with self.assertRaisesRegex(ValueError,"candidate schema drift"):
             plan(dataset(x,y),cat)
-        _,train,dev,_=plan(dataset(x,y),cat,mixed=True)
+        from nyx_prepare import plan_upload
+        _,train,dev,_=plan_upload(dataset(x,y),cat,3407,None,lambda _:None)
         self.assertEqual(sorted((i,k) for i,r in train+dev for k in r["gold"]),
                          sorted([(0,"route"),(0,KEY),(1,"route"),(1,other)]))
         y["questions"]["route"]["instructions"]="Changed"
