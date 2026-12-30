@@ -93,3 +93,33 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,NYX_CHAT="0"):
             self.assertIsNone(await self.bind())
         self.assertEqual(self.calls,[])
+
+    async def test_loading_retry(self):
+        api=sys.modules["routes"].systemone
+        original=api._decide
+        busy=Exception()
+        busy.status_code=503
+        busy.detail={"error_type":"model_loading"}
+        async def cold(*args):
+            api._decide=original
+            raise busy
+        api._decide=cold
+        with patch.object(asyncio,"sleep") as wait:
+            self.assertIsNotNone(await self.bind())
+            wait.assert_awaited_once_with(2)
+
+    async def test_compact_candidate(self):
+        with patch.object(chat,"check_length",side_effect=[None,chat.TooLong(),None]) as check:
+            self.assertIsNotNone(await self.bind())
+            self.assertEqual(check.call_args.args[1],"request")
+            self.assertEqual(check.call_args.args[2]["M"]["instructions"],"Is title needed for this request?")
+
+    async def test_error_origin(self):
+        err=Exception("private state")
+        err.status_code=503
+        err.detail={"error_type":"runtime_error","message":"private state"}
+        with patch.object(sys.modules["routes"].systemone,"_decide",side_effect=err):
+            with self.assertLogs("nyx.chat",level="WARNING") as logs:
+                self.assertIsNone(await self.bind())
+            self.assertIn("route | Decision API | Exception | HTTP 503 runtime_error",logs.output[0])
+            self.assertNotIn("private state",logs.output[0])
