@@ -37,21 +37,59 @@ def patch(source):
     return result
 
 
-def stage(root,registry):
-    if registry is None:
-        entries=[dict(id=k,title=v,method_status="verified") for k,v in {
-            "SUB-009-01":"Scripting & Automation Reliability",
-            "SUB-009-04":"Debugging Correctness",
-            "SUB-009-12":"Test Oracles, Properties & Regression",
-            "SUB-009-13":"Profiling & Measured Performance",
-            "SUB-010-02":"AI System Evaluation",
-            "SUB-011-02":"Detection & Security Evidence",
-        }.items()]
-    else:
-        entries=json.loads(registry.read_text(encoding="utf-8-sig"))["subdomains"]
-    catalog={x["id"]:x["title"] for x in entries if x.get("method_status")=="verified"}
-    if len({x["id"] for x in entries})!=len(entries) or not catalog:
-        raise ValueError("Invalid or empty catalog")
+OLD="54e8769eb48e2f518870a3a59a5b5d1e866ae0d6a3073a1da644f79902dff75a"
+
+
+def upgrade(root, registry, methods=None):
+    """Refresh only the verified existing R4 overlay. Keep a rollback copy."""
+    from nyx_prepare import configure
+    from datetime import datetime, timezone
+    root=root.resolve()
+    folder=root/"studio/backend/core/training"
+    if (root/".git").exists() or not folder.resolve().is_relative_to(root):
+        raise ValueError("Use an isolated R4 export")
+    trainer=folder/"decision_trainer.py"
+    target=folder/"nyx_prepare.py"
+    profile=folder/"nyx_sources.json"
+    if any(p.is_symlink() for p in (target,trainer,profile)):
+        raise ValueError("Refusing symlink targets")
+    if HOOK not in trainer.read_text(encoding="utf8"):
+        raise ValueError("NYX R4 hook missing or modified. Check the export path.")
+    code=(HERE/"nyx_prepare.py").read_bytes()
+    compile(code,str(target),"exec")
+    existing=target.read_bytes()
+    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest()!=OLD:
+        raise ValueError("Local preparation edits detected. Preserve them and stage a fresh export.")
+    cfg=configure(registry,methods)
+    settings=json.dumps(cfg,indent=2).encode()
+    if existing==code and profile.exists() and profile.read_bytes()==settings:
+        print("NYX registry configuration is current")
+        return
+    backup=root/("nyx-backup-"+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    backup.mkdir()
+    for p in (target,profile):
+        if p.exists():
+            shutil.copy2(p,backup/p.name)
+    print("Backup:",backup)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        tmp=Path(tmp)
+        (tmp/profile.name).write_bytes(settings)
+        (tmp/target.name).write_bytes(code)
+        os.replace(tmp/profile.name,profile)
+        try:
+            os.replace(tmp/target.name,target)
+        except BaseException:
+            if (backup/profile.name).exists():
+                shutil.copy2(backup/profile.name,profile)
+            else:
+                profile.unlink()
+            raise
+    print("Updated",target)
+
+
+def stage(root,registry,methods=None):
+    from nyx_prepare import configure
+    cfg=configure(registry,methods)
     root=root.resolve()
     folder=root/"studio/backend/core/training"
     trainer=folder/"decision_trainer.py"
@@ -60,11 +98,11 @@ def stage(root,registry):
     result=patch(trainer.read_text(encoding="utf8"))
     added=[]
     try:
-        for name in ("nyx_prepare.py","nyx_catalog.json"):
+        for name in ("nyx_prepare.py","nyx_sources.json"):
             dest=folder/name
             with dest.open("xb") as handle:
                 added.append(dest)
-                handle.write(json.dumps(catalog,sort_keys=True).encode() if name.endswith(".json") else (HERE/name).read_bytes())
+                handle.write(json.dumps(cfg,indent=2).encode() if name.endswith(".json") else (HERE/name).read_bytes())
         with tempfile.NamedTemporaryFile(dir=folder,delete=False) as f:
             added.append(Path(f.name))
             f.write(result.encode())
@@ -79,15 +117,21 @@ def stage(root,registry):
 if __name__=="__main__":
     cli=argparse.ArgumentParser()
     cli.add_argument("export",type=Path)
-    cli.add_argument("--registry",type=Path)
+    cli.add_argument("--registry",type=Path,required=True)
+    cli.add_argument("--methods",type=Path)
+    cli.add_argument("--upgrade",action="store_true",help="Existing R4 export, stop Studio first")
     cli.add_argument("--source",type=Path,help="Export a new pinned Studio tree from Git")
     args=cli.parse_args()
-    if args.source:
+    if args.upgrade and args.source:
+        cli.error("--source and --upgrade cannot be combined")
+    if args.upgrade:
+        upgrade(args.export,args.registry,args.methods)
+    elif args.source:
         spec=importlib.util.spec_from_file_location("studio_export",HERE.parent/"r2"/"overlay.py")
         exporter=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(exporter)
         # Reuse the checked Git export only. Do not install the R2 chat or R4 CPU panels.
-        exporter.patch=lambda tree: stage(tree,args.registry)
+        exporter.patch=lambda tree: stage(tree,args.registry,args.methods)
         exporter.build(args.source,args.export)
     else:
-        stage(args.export,args.registry)
+        stage(args.export,args.registry,args.methods)
