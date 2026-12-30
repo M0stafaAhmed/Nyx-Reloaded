@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$Root = 'D:\NYX\source\Nyx-R4-native-01',
-    [string]$Registry = (Join-Path $PSScriptRoot 'subdomains.json'),
-    [string]$Methods = 'D:\NYX\decision\bridge\methods.json',
+    [string]$Registry = (Join-Path $PSScriptRoot 'nyx_catalog.json'),
+    [string]$Methods,
     [ValidateSet('original','title','description')][string]$Mode = 'original',
     [string]$Python = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe",
     [int]$Port = 8888
@@ -17,6 +17,7 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
     throw "Stop Studio on port $Port before updating."
 }
 $Options = @("$PSScriptRoot\stage.py",$Root,'--upgrade','--registry',$Registry)
+if (!$Methods) { $Methods = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Registry).Path) 'methods.json' }
 if ($Mode -eq 'description') { $Options += @('--methods',$Methods) }
 & $Python @Options
 if ($LASTEXITCODE -ne 0) { throw 'NYX catalog configuration failed. Studio was not started.' }
