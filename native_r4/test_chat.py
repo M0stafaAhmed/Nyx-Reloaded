@@ -125,7 +125,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("private state",logs.output[0])
 
     async def test_native_template_variants(self):
-        for kind in ("reasoning-only","explicit-open","closed","duplicate","changed"):
+        for kind in ("reasoning-open","explicit-open","header","eos","closed","duplicate","changed"):
             def template(path,body):
                 if path=="/tokenize":
                     return {"tokens":[1,2,3]}
@@ -134,9 +134,13 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                 if last["role"]=="assistant":
                     if kind=="explicit-open":
                         text="request"+last.get("content","")
-                    elif kind=="reasoning-only":
-                        if "content" not in last:
-                            text+=last["reasoning_content"]
+                    elif kind=="reasoning-open":
+                        text="request"+last.get("reasoning_content","")
+                    elif kind in ("header","eos"):
+                        self.assertIn("content",last)
+                        text="request<|im_start|>assistant\n"+(last["content"] or last.get("reasoning_content",""))
+                        if kind=="eos":
+                            text+="<|im_end|>"
                     elif kind=="closed":
                         text+="trusted procedure</think>"
                     elif kind=="duplicate":
@@ -146,13 +150,14 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                 return {"prompt":text}
             self.engine._llama_post_json=template
             apply=await self.bind()
-            if kind in ("closed","duplicate","changed"):
+            if kind in ("eos","closed","duplicate","changed"):
                 with self.assertLogs("nyx.chat",level="WARNING") as logs:
                     self.assertIs(apply(self.engine,self.body,self.event),self.body)
                 self.assertIn("method prefill mismatch",logs.output[0])
             else:
                 out=apply(self.engine,self.body,self.event)
-                self.assertEqual(template("/apply-template",out)["prompt"],"request<think>\ntrusted procedure")
+                prefix="request<|im_start|>assistant\n" if kind=="header" else "request"
+                self.assertEqual(template("/apply-template",out)["prompt"],prefix+"<think>\ntrusted procedure")
             self.assertEqual(len(self.body["messages"]),1)
 
     async def test_template_trims_file_newline(self):
