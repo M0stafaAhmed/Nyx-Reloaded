@@ -244,6 +244,23 @@ def build(parts, factory, tokenizer, model, validate, limit, stop):
     return items
 
 
+def plan_upload(raw,catalog,seed,replay,status):
+    # Replay links are row numbers and are only meaningful for the same ordered rows.
+    matched=bool(replay and replay.get("rows_sha256")==digest(canonical(parse(raw,catalog,mixed=True))))
+    messages=[]
+    if replay and not matched:
+        messages.append("Different upload. Ignoring saved replay links and using this file's normal split.")
+    source,a,b,receipt=plan(raw,catalog,seed,links=replay["links"] if matched else (),mixed=True)
+    if matched:
+        receipt["replay"]=replay
+    elif replay or any(x["questions"]!=source[0]["questions"] for x in source):
+        messages.append("Historical evaluation overlap is unchecked. Previous benchmark scores may not be comparable.")
+    for message in messages:
+        status("NYX WARNING: "+message)
+    receipt["warnings"]=messages
+    return source,a,b,receipt
+
+
 def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status, output):
     require(getattr(model,"is_clef",False),"requires Clef")
     limit=int(model.decision_config["max_len"])
@@ -253,15 +270,7 @@ def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status,
     raw=Path(path).read_bytes()
     profile=json.loads((Path(__file__).parent/"nyx_sources.json").read_text(encoding="utf8"))
     replay=profile.get("replay")
-    if replay:
-        require(metadata["mode"]=="description", "pooled runs require description mode")
-        source=parse(raw,catalog,mixed=True)
-        require(digest(canonical(source))==replay["rows_sha256"],
-                "select the protected replay file printed by stage or restart without -Replay")
-        source,a,b,receipt=plan(raw,catalog,seed,links=replay["links"],mixed=True)
-        receipt["replay"]=replay
-    else:
-        source,a,b,receipt=plan(raw,catalog,seed)
+    source,a,b,receipt=plan_upload(raw,catalog,seed,replay,status)
     require(canonical(source)==canonical(rows),"source changed or sliced")
     receipt.update(metadata)
     maps=sorted({digest(canonical(x["questions"])) for x in source})
