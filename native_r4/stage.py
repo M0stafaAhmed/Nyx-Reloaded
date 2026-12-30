@@ -58,7 +58,7 @@ def upgrade(root, registry, methods=None):
     code=(HERE/"nyx_prepare.py").read_bytes()
     compile(code,str(target),"exec")
     existing=target.read_bytes()
-    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest()!=OLD:
+    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest() not in {OLD,"07db51bfb62ae8ebe56fc2befb683cd971d9fa10be122c27183ea3cecaa2095f"}:
         raise ValueError("Local preparation edits detected. Preserve them and stage a fresh export.")
     cfg=configure(registry,methods)
     settings=json.dumps(cfg,indent=2).encode()
@@ -117,11 +117,18 @@ def stage(root,registry,methods=None):
 if __name__=="__main__":
     cli=argparse.ArgumentParser()
     cli.add_argument("export",type=Path)
-    cli.add_argument("--registry",type=Path,required=True)
+    cli.add_argument("--registry",type=Path)
     cli.add_argument("--methods",type=Path)
     cli.add_argument("--upgrade",action="store_true",help="Existing R4 export, stop Studio first")
     cli.add_argument("--source",type=Path,help="Export a new pinned Studio tree from Git")
     args=cli.parse_args()
+    if args.registry is None:
+        args.registry=HERE/"nyx_catalog.json"
+        if not args.registry.is_file():
+            cli.error("Missing registry. Pass --registry with the approved catalog path.")
+    sibling=args.registry.with_name("methods.json")
+    if args.methods is None and sibling.is_file():
+        args.methods=sibling
     if args.upgrade and args.source:
         cli.error("--source and --upgrade cannot be combined")
     if args.upgrade:
