@@ -122,7 +122,7 @@ def preview(api, engine, model, methods, root, fingerprint, prompt, context, res
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--repo",type=Path,default=Path(r"D:\NYX\source\AI-Thinking"))
+    p.add_argument("--repo",type=Path,default=Path(r"D:\NYX\library\AI\AI-Thinking"))
     p.add_argument("--outputs",type=Path,default=Path.home()/".unsloth/studio/outputs")
     p.add_argument("--port",type=int,required=True,help="Prometheus llama-server loopback port")
     p.add_argument("--context",type=int,required=True)
