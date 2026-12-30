@@ -177,17 +177,17 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["messages"][-1]["reasoning_content"],"trusted procedure\n")
 
     async def test_gemma_native_channel(self):
-        for initial in ("", "<|channel>thought\n"):
+        for initial in ("", "<|channel>thought\n", "late"):
             for defect in ("", "nested", "closed", "dropped"):
                 attempts=[]
                 def template(path,body):
                     if path=="/tokenize":
-                        self.assertEqual(body["content"],prefix+"<|channel>thought\ntrusted procedure")
+                        self.assertEqual(body["content"],prefix+"<|channel>thought\n"+attempts[-1]["reasoning_content"])
                         return {"tokens":[1,2]}
                     prefix_local=prefix
                     last=body["messages"][-1]
                     if last["role"]!="assistant":
-                        return {"prompt":prefix_local+initial}
+                        return {"prompt":prefix_local+("" if initial=="late" else initial)}
                     attempts.append(last)
                     text=last["reasoning_content"]
                     if defect=="nested":
@@ -198,6 +198,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                         return {"prompt":prefix_local+text}
                     return {"prompt":prefix_local+"<|channel>thought\n"+text}
                 prefix="<|turn>user\nrequest<turn|>\n<|turn>model\n"
+                if initial=="late":
+                    prefix="request"
                 self.engine._llama_post_json=template
                 apply=await self.bind()
                 if defect:
@@ -207,5 +209,19 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                     out=apply(self.engine,self.body,self.event)
                     self.assertTrue(out["continue_final_message"])
                     self.assertFalse(out["add_generation_prompt"])
-                    self.assertEqual(out["messages"][-1],attempts[0])
-                self.assertEqual(attempts,[dict(role="assistant",content="",reasoning_content="trusted procedure")])
+                    self.assertEqual(out["messages"][-1],attempts[-1])
+                last=attempts[-1]
+                self.assertEqual(last["content"],"")
+                text=last["reasoning_content"]
+                self.assertEqual(text.count("trusted procedure"),1)
+                if not defect:
+                    self.assertIn("trusted procedure\n</method_references>",text)
+                    self.assertIn("latest user request",text.split("</method_references>")[-1])
+                    self.assertEqual(len(self.body["messages"]),1)
+
+    def test_method_handoff_keeps_original_files(self):
+        from r2.studio import gemma_method_context
+        files=("## First\nArabic عربي\n","## Second\n[link](doc.md)\n")
+        text=gemma_method_context(files)
+        self.assertEqual(text.split("<method_references>\n")[1].split("\n</method_references>")[0],"\n\n".join(files))
+        self.assertFalse(text.endswith(files[-1]))
