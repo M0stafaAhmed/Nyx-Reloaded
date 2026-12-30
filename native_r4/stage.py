@@ -181,6 +181,86 @@ def stage(root,registry,methods=None):
         raise
 
 
+
+def chat_patch(text, route):
+    """Add request-local delegation at the native GGUF admission and final wire boundaries."""
+    if 'nyx_chat_turn' in text:
+        if 'NYX_CHAT_V1' not in text:
+            raise ValueError("Partial chat overlay")
+        return text
+
+    def sub(old, new, count=1):
+        nonlocal text
+        if text.count(old)!=count:
+            raise ValueError("Studio hook changed: "+old[:75])
+        text=text.replace(old,new)
+
+    if route:
+        anchor='        _gguf_inkling = _llama_inkling_channel(llama_backend)\n        _gguf_think_prov: dict = {"wrapped": 0}'
+        sub(anchor,'''        nyx_chat_turn = None  # NYX_CHAT_V1
+        if __import__("os").environ.get("NYX_CHAT") == "1":
+            from native_r4.chat import bind as _nyx_bind
+            nyx_chat_turn = await _nyx_bind(
+                llama_backend, gguf_messages, request, cancel_event, payload.enable_thinking
+            )
+'''+anchor)
+        sub('reasoning_provenance = _gguf_think_prov,',
+            'nyx_chat_turn = nyx_chat_turn, reasoning_provenance = _gguf_think_prov,',2)
+    else:
+        sub('def _open_stream(self, url: str, payload: dict, cancel_event):',
+            'def _open_stream(self, url: str, payload: dict, cancel_event, nyx_chat_turn=None):')
+        anchor='        from core.rag.conversation_archive import inference_running\n\n        stream_timeout ='
+        sub(anchor,'''        if nyx_chat_turn is not None:  # NYX_CHAT_V1
+            payload = nyx_chat_turn(self, payload, cancel_event)
+'''+anchor)
+        for func in ("_iter_tool_round_text","_open_chat_stream_with_respawn_retry","generate_chat_completion","generate_chat_completion_with_tools"):
+            start=text.index("    def "+func+"(\n")
+            end=text.index("\n    )",start)
+            text=text[:end]+"\n        nyx_chat_turn = None,"+text[end:]
+        for suffix in ("opened:", "("):
+            old="with self._open_stream(url, payload, cancel_event) as "+suffix+"\n"
+            sub(old,old.replace("cancel_event)","cancel_event, nyx_chat_turn=nyx_chat_turn)"))
+        marker="on_respawn = _refit_iteration_after_respawn"
+        sub(marker,"nyx_chat_turn = nyx_chat_turn, "+marker,2)
+        for marker in ("on_respawn = on_respawn if going_on is payload else None","on_respawn = _refit_final_after_respawn",
+                       "reasoning_provenance = reasoning_provenance,"):
+            sub(marker,"nyx_chat_turn = nyx_chat_turn, "+marker)
+    return text
+
+
+def install_chat(root):
+    root=root.resolve()
+    backend=root/"studio/backend"
+    updates={}
+    for rel in ("routes/inference.py","core/inference/llama_cpp.py"):
+        path=backend/rel
+        if (root/".git").exists() or not path.resolve().is_relative_to(root) or path.is_symlink():
+            raise ValueError("Expected isolated Studio backend")
+        original=path.read_text(encoding="utf8")
+        new=chat_patch(original,rel.startswith("routes/"))
+        if new!=original:
+            compile(new,str(path),"exec")
+            updates[path]=new
+    if not updates:
+        return
+    backup=Path(tempfile.mkdtemp(prefix="nyx-backup-chat-",dir=root))
+    for path in updates:
+        shutil.copy2(path,backup/path.name)
+    print("Chat rollback copies:",backup)
+    replaced=[]
+    try:
+        for path,code in updates.items():
+            temp=backup/(path.name+".new")
+            temp.write_text(code,encoding="utf8",newline="\n")
+            os.replace(temp,path)
+            replaced.append(path)
+    except BaseException:
+        for path in replaced:
+            shutil.copy2(backup/path.name,path)
+        raise
+    print("NYX main chat installed")
+
+
 if __name__=="__main__":
     cli=argparse.ArgumentParser()
     cli.add_argument("export",type=Path)
@@ -189,6 +269,7 @@ if __name__=="__main__":
     cli.add_argument("--upgrade",action="store_true",help="Existing R4 export, stop Studio first")
     cli.add_argument("--source",type=Path,help="Export a new pinned Studio tree from Git")
     cli.add_argument("--replay",type=Path,help="Original ten-file directory for protected replay")
+    cli.add_argument("--chat",action="store_true")
     args=cli.parse_args()
     if args.replay and not args.upgrade:
         cli.error("--replay requires --upgrade")
@@ -212,3 +293,6 @@ if __name__=="__main__":
         exporter.build(args.source,args.export)
     else:
         stage(args.export,args.registry,args.methods)
+
+    if args.chat:
+        install_chat(args.export)
