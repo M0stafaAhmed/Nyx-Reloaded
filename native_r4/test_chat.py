@@ -19,7 +19,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.cp=NS(name="clef-ft:one",source=self.cache.name,layout="clef")
         raw=b"trusted procedure"
         Path(self.cache.name,"m.md").write_bytes(raw)
-        method=Method("M","D","S","title","m.md",digest(raw),"scope")
+        self.method=method=Method("M","D","S","title","m.md",digest(raw),"scope")
         self.engine=NS(context_length=1000,_llama_post_json=self.render)
         self.event=Event()
         self.calls=[]
@@ -123,3 +123,50 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await self.bind())
             self.assertIn("route | Decision API | Exception | HTTP 503 runtime_error",logs.output[0])
             self.assertNotIn("private state",logs.output[0])
+
+    async def test_native_template_variants(self):
+        for kind in ("reasoning-only","explicit-open","closed","duplicate","changed"):
+            def template(path,body):
+                if path=="/tokenize":
+                    return {"tokens":[1,2,3]}
+                last=body["messages"][-1]
+                text="request<think>\n"
+                if last["role"]=="assistant":
+                    if kind=="explicit-open":
+                        text="request"+last.get("content","")
+                    elif kind=="reasoning-only":
+                        if "content" not in last:
+                            text+=last["reasoning_content"]
+                    elif kind=="closed":
+                        text+="trusted procedure</think>"
+                    elif kind=="duplicate":
+                        text+="trusted procedure"*2
+                    else:
+                        text="changed "+text+"trusted procedure"
+                return {"prompt":text}
+            self.engine._llama_post_json=template
+            apply=await self.bind()
+            if kind in ("closed","duplicate","changed"):
+                with self.assertLogs("nyx.chat",level="WARNING") as logs:
+                    self.assertIs(apply(self.engine,self.body,self.event),self.body)
+                self.assertIn("method prefill mismatch",logs.output[0])
+            else:
+                out=apply(self.engine,self.body,self.event)
+                self.assertEqual(template("/apply-template",out)["prompt"],"request<think>\ntrusted procedure")
+            self.assertEqual(len(self.body["messages"]),1)
+
+    async def test_template_trims_file_newline(self):
+        from dataclasses import replace
+        raw=b"trusted procedure\n"
+        Path(self.cache.name,"m.md").write_bytes(raw)
+        method=replace(self.method,sha256=digest(raw))
+        with patch.object(chat,"catalog_files",return_value=(self.cache,(method,))):
+            apply=await self.bind()
+        def trim(path,body):
+            result=self.render(path,body)
+            if "prompt" in result:
+                result["prompt"]=result["prompt"].rstrip()
+            return result
+        self.engine._llama_post_json=trim
+        out=apply(self.engine,self.body,self.event)
+        self.assertEqual(out["messages"][-1]["reasoning_content"],"trusted procedure\n")
