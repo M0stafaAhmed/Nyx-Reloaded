@@ -1,5 +1,7 @@
 """NYX v2.2 development preparation. Never certifies an independent holdout."""
 import hashlib
+import os
+import re
 import json
 import unicodedata
 from collections import Counter, defaultdict
@@ -26,6 +28,83 @@ def unique(pairs):
     return dict(pairs)
 
 
+def registry_snapshot(path):
+    raw = Path(path).read_bytes()
+    doc = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    require(isinstance(doc,dict) and isinstance(doc.get("subdomains"),list),
+            "expected the AI-Thinking subdomains.json registry")
+    seen, catalog = set(), {}
+    for n, entry in enumerate(doc["subdomains"], 1):
+        require(isinstance(entry,dict), f"bad registry entry {n}")
+        k = entry.get("id")
+        require(isinstance(k,str) and re.fullmatch(r"SUB-\d{3,}-\d{2,}",k),
+                f"invalid registry ID at entry {n}")
+        require(k not in seen, f"duplicate registry ID {k}")
+        seen.add(k)
+        if entry.get("method_status") != "verified":
+            continue
+        title = entry.get("title")
+        require(isinstance(title,str) and title.strip(), f"missing title for {k}")
+        catalog[k] = title
+    require(catalog, "no verified registry entries")
+    return catalog, digest(raw)
+
+
+def descriptions(path, catalog):
+    raw = Path(path).read_bytes()
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    require(isinstance(data,dict), "expected an ID to description map")
+    extra = sorted(data.keys()-catalog.keys())
+    require(not extra, f"unverified description IDs: {extra[:5]}")
+    for k, text in data.items():
+        prefix = catalog[k]+": "
+        require(isinstance(text,str) and text.startswith(prefix) and text[len(prefix):].strip(),
+                f"title mismatch or missing description for {k}")
+        require(not any(t in text.lower() for t in ("<|","<think","</think","\x00")),
+                f"control markup in description {k}")
+    return data, digest(raw)
+
+
+def configure(registry, methods=None):
+    registry = Path(registry).resolve(strict=True)
+    catalog, _ = registry_snapshot(registry)
+    result = {"registry":str(registry)}
+    if methods is not None:
+        path = Path(methods).resolve(strict=True)
+        _, fingerprint = descriptions(path,catalog)
+        result.update(methods=str(path), methods_sha256=fingerprint)
+    return result
+
+
+def sources(folder):
+    profile = folder/"nyx_sources.json"
+    cfg = json.loads(profile.read_text(encoding="utf8"),object_pairs_hook=unique)
+    catalog, fingerprint = registry_snapshot(cfg["registry"])
+    mode = os.getenv("NYX_R4_MODE","original")
+    require(mode in {"original","title","description"}, "invalid NYX_R4_MODE")
+    meta = dict(mode=mode, registry_sha256=fingerprint, verified_ids=len(catalog))
+    data = {}
+    if mode=="description":
+        require(cfg.get("methods"), "configure --methods before using descriptions")
+        data, sha = descriptions(cfg["methods"],catalog)
+        require(sha==cfg["methods_sha256"], "methods.json changed, review and reconfigure")
+        meta["methods_sha256"]=sha
+    return catalog,data,meta
+
+
+def materialize(row,mode,catalog,data):
+    if mode=="original" or "route" in row["questions"]:
+        return row
+    k,=row["questions"]
+    q=row["questions"][k]
+    require(not q.get("criteria"),f"{k}: custom Boolean criteria require original mode")
+    if mode=="description":
+        require(k in data, f"missing reviewed description for {k}")
+    scope=data[k] if mode=="description" else catalog[k]
+    prompt="Is this method necessary for the request?\n"+scope
+    return {**row,"questions":{k:{**q,"instructions":prompt}}}
+
+
 def parse(raw, catalog):
     rows, seen = [], set()
     for n, line in enumerate(raw.decode("utf-8-sig").split("\n"), 1):
@@ -47,9 +126,10 @@ def parse(raw, catalog):
             require(route.get("type")=="choice" and isinstance(route.get("criteria"),dict)
                     and set(route["criteria"])=={"selected","direct","incomplete","uncertain"}
                     and g["route"] in route["criteria"], "route")
-            for k in q.keys()-{"route"}:
-                require(k in catalog and q[k].get("type")=="noul" and type(g[k]) is bool,
-                        "unknown method or invalid boolean " + k)
+            for k in sorted(q.keys()-{"route"}):
+                require(k in catalog, f"{k}: ID absent from verified registry")
+                require(q[k].get("type")=="noul", f"{k}: expected question type noul")
+                require(type(g[k]) is bool, f"{k}: gold must be JSON true or false")
             require((g["route"]=="selected")==any(v is True for v in g.values()),
                     "contradictory or partial coverage")
             require(not rows or list(rows[0]["questions"])==list(q)
@@ -138,8 +218,11 @@ def build(parts, factory, tokenizer, model, validate, limit, stop):
         stop()
         key,=row["gold"]
         label=row["gold"][key]
-        values,report=factory.build_dataset([row],tokenizer,probe,validate)
         tag=f"source {i+1} / {key}"
+        try:
+            values,report=factory.build_dataset([row],tokenizer,probe,validate)
+        except ValueError as exc:
+            raise ValueError(f"NYX {tag}: {exc}") from exc
         require(len(values)==1 and not report["skipped"] and not report["truncated"]
                 and not report["json_text_states"],tag+" exceeds budget or rejected: "+str(report["reason"]))
         item=values[0]
@@ -157,10 +240,17 @@ def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status,
     require(getattr(model,"is_clef",False),"requires Clef")
     limit=int(model.decision_config["max_len"])
     require(0<limit<=512,"use at most 512 tokens")
-    catalog=json.loads(Path(__file__).with_name("nyx_catalog.json").read_text(encoding="utf8"))
+    catalog,data,metadata=sources(Path(__file__).parent)
+    status(f"NYX: {len(catalog)} verified IDs, mode {metadata['mode']}")
     raw=Path(path).read_bytes()
     source,a,b,receipt=plan(raw,catalog,seed)
     require(canonical(source)==canonical(rows),"source changed or sliced")
+    receipt.update(metadata)
+    receipt["question_map_sha256"]=digest(canonical(source[0]["questions"]))
+    # Partition before changing instructions. Both arms see identical source families.
+    def render(part):
+        return [(i,materialize(row,metadata["mode"],catalog,data)) for i,row in part]
+    a,b=render(a),render(b)
     args=(factory,tokenizer,model,validate,limit,stop)
     train,dev=build(a,*args),build(b,*args)
     require({x["row"] for x in train}.isdisjoint(x["row"] for x in dev),"family leakage")
@@ -173,6 +263,9 @@ def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status,
     stop()
     dest=Path(output)/"nyx-preparation.json"
     dest.parent.mkdir(parents=True,exist_ok=True)
+    # Run-local snapshot for reproducibility only. Never read a stale cache.
+    with (dest.parent/"nyx_catalog.json").open("xb") as snapshot:
+        snapshot.write(canonical(catalog))
     with dest.open("xb") as stream:
         stream.write(canonical(receipt))
     status(f"NYX development only: {len(train)} train / {len(dev)} validation, peak {receipt['maximum']} tokens")
