@@ -1,1 +1,50 @@
 # Nyx-Reloaded
+
+Standalone browser candidate on `consolidation/standalone`. Keep the verified Windows installation and `feature/native-r4` intact. This branch is for isolated tests. No migration, model activation, or database import happens during the build.
+
+## What lives here
+
+- `studio/` contains the application, including integrated chat interception, final GGUF prompt preparation and Decision training.
+- `unsloth/` and `unsloth_cli/` contain the pinned Python sources. The local wheel retains the internal package name for compatibility. Do not install it into another Studio environment.
+- `native_r4/` and `r2/` implement the NYX selector, catalog, method handoff, training data checks and turn handling. The historical r1–r4 development code and tests are preserved.
+- `standalone/` builds and runs the isolated browser target. The original overlay scripts are historical tools. Do not run catalog-launch.ps1, stage.py, upstream setup scripts or a Studio updater to start this build.
+
+No checkout of Open WebUI, a separate Studio repository or a global Studio installation is required. The supported target here is browser + Python, not the upstream desktop shell. The browser update offer and instructions are removed, the Studio update status is disabled, and the bundled CLI refuses Studio updates. The retained upstream desktop and installer sources are not release targets.
+
+## Clean CPU verification
+
+Use a full, non-shallow clone in a **new** short directory. Install Git, Python 3.12, uv, Node 24 and npm 11.10+ first. Building downloads dependencies and requires several GB. This is a CPU verification profile. It does not provision a GPU stack or llama-server.
+
+~~~powershell
+git clone --single-branch --branch consolidation/standalone https://github.com/M0stafaAhmed/Nyx-Reloaded.git D:\NYX-test
+Set-Location D:\NYX-test
+py -3.12 standalone/build.py
+if ($LASTEXITCODE -ne 0) { throw 'Build failed. Do not start.' }
+.\Start-NYX.ps1 -Plain
+~~~
+
+On Linux run `python3.12 standalone/build.py`, then `.nyx/venv/bin/python -I standalone/launch.py --plain`. The build refuses to overwrite an existing candidate. If TypeScript runs out of memory, use a fresh clone with GOMAXPROCS=2 and GOMEMLIMIT=2600MiB. Check `http://127.0.0.1:8899/api/health` and open `http://127.0.0.1:8899/`. Stop with Ctrl+C.
+
+The launcher uses a dedicated virtual environment and home under `.nyx/`. It does not pull from Git, apply patches, import an old profile or stop another server. Port 8888 is reserved. Plain mode explicitly disables selection. Never point a test build at a live database.
+
+## Assisted verification still required
+
+After stopping the plain test, use an isolated copy of a compatible runtime, test models and a test Decision checkpoint. Set LLAMA_SERVER_PATH to a verified test binary if needed. Supply a local AI-Thinking Git library containing commit 59754cc741c754d0399803a213f18ca08e26ac1f. The original method files, personal data, model weights, training datasets and histories are external. They must never be committed to this public repository.
+
+~~~powershell
+.\Start-NYX.ps1 -Library 'D:\NYX\library\AI\AI-Thinking'
+~~~
+
+Validate the chosen checkpoint, plain and assisted turns, prefill, tools, cancellation, retry, training and recovery on the workstation before any switch. The inherited chat logic can log an unassisted turn if the Decision API is unavailable. A successful HTTP response alone cannot certify method injection. The legacy replay workflow is retained separately. The new launcher targets the owner's description-mode chat path.
+
+## Check the original before retiring anything
+
+Run the following from the clean candidate checkout. This comparison is read-only and uses the preserved Git objects. It reports discrepancies without uploading files.
+
+~~~powershell
+py -3.12 standalone/compare_export.py 'D:\NYX\source\Nyx-R4-native-01' --worktree 'D:\NYX\source\Nyx-R4-work-01'
+~~~
+
+Review every difference. This compares tracked source inputs, not all local data or generated files. Keep the original checkout, extra files, environments, profiles, databases, models, libraries, backups and every other branch. Rollback during this phase means stopping this candidate and using the untouched original launch procedure.
+
+See [source provenance and verification](standalone/PROVENANCE.md).
