@@ -3,6 +3,7 @@ param(
     [string]$Root = 'D:\NYX\source\Nyx-R4-native-01',
     [string]$Registry = (Join-Path $PSScriptRoot 'nyx_catalog.json'),
     [string]$Methods,
+    [string]$Replay,
     [ValidateSet('original','title','description')][string]$Mode = 'original',
     [string]$Python = "$env:USERPROFILE\.unsloth\studio\unsloth_studio\Scripts\python.exe",
     [int]$Port = 8888
@@ -19,6 +20,10 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
 $Options = @("$PSScriptRoot\stage.py",$Root,'--upgrade','--registry',$Registry)
 if (!$Methods) { $Methods = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Registry).Path) 'methods.json' }
 if ($Mode -eq 'description') { $Options += @('--methods',$Methods) }
+if ($Replay) {
+    if ($Mode -ne 'description') { throw 'Use -Mode description with -Replay' }
+    $Options += @('--replay',$Replay)
+}
 & $Python @Options
 if ($LASTEXITCODE -ne 0) { throw 'NYX catalog configuration failed. Studio was not started.' }
 $env:NYX_R4_NATIVE = '1'
