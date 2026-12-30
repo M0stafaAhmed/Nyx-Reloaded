@@ -40218,6 +40218,12 @@ async def produce_openai_chat_completions(
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
 
+        nyx_chat_turn = None  # NYX_CHAT_V1
+        if __import__("os").environ.get("NYX_CHAT") == "1":
+            from native_r4.chat import bind as _nyx_bind
+            nyx_chat_turn = await _nyx_bind(
+                llama_backend, gguf_messages, request, cancel_event, payload.enable_thinking
+            )
         _gguf_inkling = _llama_inkling_channel(llama_backend)
         _gguf_think_prov: dict = {"wrapped": 0}
         if _gguf_inkling or (
@@ -40471,7 +40477,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
-                    reasoning_provenance = _gguf_think_prov,
+                    nyx_chat_turn = nyx_chat_turn, reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
                     messages = gguf_messages,
@@ -41437,7 +41443,7 @@ async def produce_openai_chat_completions(
         def gguf_generate(choice_index: int = 0):
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
-                reasoning_provenance = _gguf_think_prov,
+                nyx_chat_turn = nyx_chat_turn, reasoning_provenance = _gguf_think_prov,
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,

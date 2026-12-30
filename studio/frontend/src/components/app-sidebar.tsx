@@ -103,7 +103,6 @@ import { SidebarUpdateButton } from "@/components/sidebar-update-button";
 import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
 import { useTokenLimitIsOn } from "@/features/token-limit/store";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
-import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useHoverFlyout } from "@/hooks/use-hover-flyout";
 import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
@@ -1240,13 +1239,12 @@ export function AppSidebar() {
     [router, rowNavigation],
   );
 
-  const webUpdate = useWebUpdateOffer((s) => s.offer);
   const desktopUpdate = useTauriUpdateController();
 
   const closeMobileIfOpen = () => {
     if (isMobile) setOpenMobile(false);
   };
-  const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const updateVersion = desktopUpdate?.info?.version;
   const tokenLimitIsOn = useTokenLimitIsOn();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }

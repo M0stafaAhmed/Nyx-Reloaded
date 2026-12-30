@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.nyx/
+.env
+/build/
+/dist/
+unsloth_compiled_cache/
+*.gguf
+*.safetensors

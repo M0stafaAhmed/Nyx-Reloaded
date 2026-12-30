@@ -71361,7 +71361,7 @@ class LlamaCppBackend:
         )
 
     @contextlib.contextmanager
-    def _open_stream(self, url: str, payload: dict, cancel_event):
+    def _open_stream(self, url: str, payload: dict, cancel_event, nyx_chat_turn=None):
         from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
@@ -71373,6 +71373,8 @@ class LlamaCppBackend:
                 **payload,
                 "messages": turns_the_template_takes(payload["messages"], template),
             }
+        if nyx_chat_turn is not None:  # NYX_CHAT_V1
+            payload = nyx_chat_turn(self, payload, cancel_event)
         from core.rag.conversation_archive import inference_running
 
         stream_timeout = httpx.Timeout(connect = 10, read = 0.5, write = 10, pool = 10)
@@ -71451,6 +71453,7 @@ class LlamaCppBackend:
         on_respawn: Optional[Callable[[], None]] = None,
         active_response: Optional[list] = None,
         calls: Optional[dict] = None,
+        nyx_chat_turn = None,
     ) -> Generator[str, None, None]:
         """Retries a tool-call parse rejection once, tool_choice "none", from the text read, unless a call is complete."""
         stream = self._iter_text_cancellable(
@@ -71483,7 +71486,7 @@ class LlamaCppBackend:
                         going_on,
                         cancel_event,
                         # A refit would drop the text it goes on from.
-                        on_respawn = on_respawn if going_on is payload else None,
+                        nyx_chat_turn = nyx_chat_turn, on_respawn = on_respawn if going_on is payload else None,
                     ) as (retry_response, retry_deadline):
                         if active_response is not None:
                             active_response[0] = retry_response
@@ -72482,6 +72485,7 @@ class LlamaCppBackend:
         payload: dict,
         cancel_event,
         on_respawn: Optional[Callable[[], None]] = None,
+        nyx_chat_turn = None,
     ):
         """Respawns once; retries only before the response opens (a replay could duplicate output), never on timeouts."""
         for attempt in range(2):
@@ -72489,7 +72493,7 @@ class LlamaCppBackend:
             served_by = getattr(self, "_process", None)
             try:
                 url = f"{self.base_url}/v1/chat/completions"
-                with self._open_stream(url, payload, cancel_event) as opened:
+                with self._open_stream(url, payload, cancel_event, nyx_chat_turn=nyx_chat_turn) as opened:
                     response_opened = True
                     yield opened
                     return
@@ -72654,6 +72658,7 @@ class LlamaCppBackend:
         stream_answer: bool = False,
         recovering_thought: Union[bool, str] = False,
         _retry_can_reset: bool = False,
+        nyx_chat_turn = None,
     ) -> Generator[Union[str, dict], None, None]:
         if not self.is_loaded:
             raise RuntimeError("llama-server is not loaded")
@@ -72927,7 +72932,7 @@ class LlamaCppBackend:
                 seed = seed,
                 promote_reasoning_only = promote_reasoning_only,
                 perf_callback = perf_callback,
-                reasoning_provenance = reasoning_provenance,
+                nyx_chat_turn = nyx_chat_turn, reasoning_provenance = reasoning_provenance,
                 context_overflow = context_overflow_,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
@@ -72949,7 +72954,7 @@ class LlamaCppBackend:
             )
 
         try:
-            with self._open_stream(url, payload, cancel_event) as (
+            with self._open_stream(url, payload, cancel_event, nyx_chat_turn=nyx_chat_turn) as (
                 response,
                 first_token_deadline,
             ):
@@ -73652,6 +73657,7 @@ class LlamaCppBackend:
         client_tool_names: Optional[frozenset] = None,
         recovering_thought: Union[bool, str] = False,
         token_limit_as_text: bool = False,
+        nyx_chat_turn = None,
     ) -> Generator[dict, None, None]:
         _model_key = getattr(self, "_model_identifier", None)
         _incoming_digests = (
@@ -75432,7 +75438,7 @@ class LlamaCppBackend:
                     payload["thinking_budget_tokens"] = _budget
 
                 _opening = self._open_chat_stream_with_respawn_retry(
-                    payload, cancel_event, on_respawn = _refit_iteration_after_respawn
+                    payload, cancel_event, nyx_chat_turn = nyx_chat_turn, on_respawn = _refit_iteration_after_respawn
                 )
                 with (
                     refusal_as_none(_opening) if _open_reply else _opening as (
@@ -75465,7 +75471,7 @@ class LlamaCppBackend:
                             payload,
                             cancel_event,
                             first_token_deadline,
-                            on_respawn = _refit_iteration_after_respawn,
+                            nyx_chat_turn = nyx_chat_turn, on_respawn = _refit_iteration_after_respawn,
                             active_response = _active_response,
                             calls = tool_calls_acc,
                         )
@@ -78832,7 +78838,7 @@ class LlamaCppBackend:
                 with self._open_chat_stream_with_respawn_retry(
                     stream_payload,
                     cancel_event,
-                    on_respawn = _refit_final_after_respawn,
+                    nyx_chat_turn = nyx_chat_turn, on_respawn = _refit_final_after_respawn,
                 ) as (
                     response,
                     first_token_deadline,

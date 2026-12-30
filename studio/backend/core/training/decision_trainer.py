@@ -720,42 +720,54 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     check_stop()
     # "rows" files the step under the dataset in the overlay, with its counted progress bar.
     status("Preparing decision rows...")
-    items, report = FastDecisionModel.build_dataset(
-        _ProgressRows(rows, "Preparing decision rows", status, check_stop),
-        tokenizer,
-        model,
-        validate,
-    )
-    eval_items = []
-    if eval_rows is not None:
-        eval_items, eval_report = FastDecisionModel.build_dataset(
-            _ProgressRows(eval_rows, "Preparing evaluation rows", status, check_stop),
+    if os.environ.get("NYX_R4_NATIVE") == "1":
+        from native_r4.nyx_prepare import prepare
+        paths = _local_files(config.get("local_datasets") or [])
+        if len(paths) != 1 or paths[0].suffix.lower() != ".jsonl" or eval_rows is not None or config.get("local_eval_datasets"):
+            raise ValueError("NYX development expects exactly one local JSONL and no evaluation upload")
+        items, eval_items = prepare(
+            paths[0], rows, FastDecisionModel, tokenizer, model, validate,
+            seed, check_stop, status, output_dir,
+        )
+        if len(eval_items) > EVAL_MAX:
+            raise ValueError("NYX validation exceeds native cap")
+    else:
+        items, report = FastDecisionModel.build_dataset(
+            _ProgressRows(rows, "Preparing decision rows", status, check_stop),
             tokenizer,
             model,
             validate,
         )
-        report = {
-            "total": report["total"] + eval_report["total"],
-            "skipped": report["skipped"] + eval_report["skipped"],
-            "reason": report["reason"] or eval_report["reason"],
-            "json_text_states": report["json_text_states"] + eval_report["json_text_states"],
-        }
-    # Before the no-decisions error: read as text, every row's state can stop fitting.
-    if report["json_text_states"]:
-        warn(JSON_TEXT_STATES_WARNING.format(count = report["json_text_states"]))
-    if not items:
-        send("error", error = _no_decisions_message(report["reason"]), stack = "")
-        return
-    if report["skipped"]:
-        warn(f"Skipped {report['skipped']:,} of {report['total']:,} decisions: {report['reason']}.")
-    if not eval_items:
-        items, eval_items = FastDecisionModel.split_holdout(items, seed)
-        if eval_items:
-            status(
-                f"Holding out {_decision_count(eval_items):,} decisions to calibrate confidence..."
+        eval_items = []
+        if eval_rows is not None:
+            eval_items, eval_report = FastDecisionModel.build_dataset(
+                _ProgressRows(eval_rows, "Preparing evaluation rows", status, check_stop),
+                tokenizer,
+                model,
+                validate,
             )
-    elif len(eval_items) > EVAL_MAX:
-        eval_items = random.Random(seed).sample(eval_items, EVAL_MAX)
+            report = {
+                "total": report["total"] + eval_report["total"],
+                "skipped": report["skipped"] + eval_report["skipped"],
+                "reason": report["reason"] or eval_report["reason"],
+                "json_text_states": report["json_text_states"] + eval_report["json_text_states"],
+            }
+        # Before the no-decisions error: read as text, every row's state can stop fitting.
+        if report["json_text_states"]:
+            warn(JSON_TEXT_STATES_WARNING.format(count = report["json_text_states"]))
+        if not items:
+            send("error", error = _no_decisions_message(report["reason"]), stack = "")
+            return
+        if report["skipped"]:
+            warn(f"Skipped {report['skipped']:,} of {report['total']:,} decisions: {report['reason']}.")
+        if not eval_items:
+            items, eval_items = FastDecisionModel.split_holdout(items, seed)
+            if eval_items:
+                status(
+                    f"Holding out {_decision_count(eval_items):,} decisions to calibrate confidence..."
+                )
+        elif len(eval_items) > EVAL_MAX:
+            eval_items = random.Random(seed).sample(eval_items, EVAL_MAX)
 
     batch_size, accumulation = config["batch_size"], config["gradient_accumulation_steps"]
     max_steps, epochs = config["max_steps"] or 0, max(1, config["num_epochs"])

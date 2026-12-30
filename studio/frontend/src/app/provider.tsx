@@ -18,7 +18,6 @@ import {
 import { Toaster } from "@/components/ui/sonner";
 import { TitleTooltipLayer } from "@/components/ui/title-tooltip";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { WebUpdateBanner } from "@/components/web/update-banner";
 import {
   fetchDeviceType,
   forgetMeasuredVerdict,
@@ -1056,10 +1055,6 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             zIndex: Z_LAYER.OVERLAY_STACK,
           }}
         >
-          <WebUpdateBanner
-            positioned={false}
-            enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
-          />
           <LlamaUpdateBanner
             positioned={false}
             enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}

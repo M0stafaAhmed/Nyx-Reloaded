@@ -4504,75 +4504,9 @@ def update(
         help = "Accepted for 805-807 desktop shells, which get a refusal. Background staging is gone.",
     ),
 ):
-    """Update Unsloth Studio dependencies and rebuild."""
-    # The refresh subprocess must resolve the same install root.
-    _ensure_studio_env_exported()
-    # `is True`, not truthiness: an in-process caller that omits it gets a truthy OptionInfo sentinel.
-    if stage is True:
-        _refuse_staged_update()
-        return
-    staging = _studio_stage.is_staging()
-    if not (local or staging or package != "unsloth") and _DOCKER_IMAGE_FILE.is_file():
-        _update_docker_image_install()
-    # Do not inherit SKIP_STUDIO_BASE from a parent install.ps1 session.
-    os.environ.pop("SKIP_STUDIO_BASE", None)
-    os.environ["STUDIO_PACKAGE_NAME"] = package
-    repo_root: Optional[Path] = None
-    if local:
-        os.environ["STUDIO_LOCAL_INSTALL"] = "1"
-        # In a non-editable install, parents[2] of __file__ is site-packages, which uv rejects.
-        _explicit = (os.environ.get("STUDIO_LOCAL_REPO") or "").strip()
-        repo_root = (
-            Path(_explicit).expanduser().resolve()
-            if _explicit
-            else Path(__file__).resolve().parents[2]
-        )
-        if not (repo_root / "pyproject.toml").is_file():
-            typer.echo("Error: --local needs an Unsloth checkout to install from.", err = True)
-            typer.echo(f"  no pyproject.toml under: {repo_root}", err = True)
-            typer.echo("  This CLI is running from an installed copy, not a source tree.", err = True)
-            typer.echo("", err = True)
-            typer.echo("  Point at a checkout:", err = True)
-            if platform.system() == "Windows":
-                # PowerShell has no `VAR=value command` prefix form.
-                typer.echo(
-                    "    $env:STUDIO_LOCAL_REPO='C:\\path\\to\\unsloth'; "
-                    "unsloth studio update --local",
-                    err = True,
-                )
-            else:
-                typer.echo(
-                    "    STUDIO_LOCAL_REPO=/path/to/unsloth unsloth studio update --local",
-                    err = True,
-                )
-            typer.echo("  Or update from PyPI:", err = True)
-            typer.echo("    unsloth studio update", err = True)
-            raise typer.Exit(2)
-        os.environ["STUDIO_LOCAL_REPO"] = str(repo_root)
-    else:
-        os.environ["STUDIO_LOCAL_INSTALL"] = "0"
-        os.environ.pop("STUDIO_LOCAL_REPO", None)
-    # The gate keeps a second Unsloth process off the venv during setup.
-    runtime_gate_handoff = _studio_runtime_gate.consume_runtime_gate_handoff()
-    with _studio_runtime_launch_guard(inherited = runtime_gate_handoff or staging):
-        if not staging:
-            _studio_runtime_gate.ensure_managed_environment_is_idle(STUDIO_HOME)
-        # Constructed after the idle scan (pinned by test_studio_runtime_gate).
-        launcher_transaction = _WindowsLauncherUpdateTransaction()
-        if staging:
-            launcher_transaction.enabled = False
-        with launcher_transaction as launcher_update:
-            _run_setup_script(verbose = verbose, repo_root = repo_root)
-            # Runs even with --no-verify: a successful update must leave its own launcher usable.
-            launcher_update.validate_launcher()
-            if verify:
-                _fail_if_install_damaged(package)
-    # Tauri desktop owns its own bundle entries; refreshing here would duplicate shortcuts.
-    if staging or os.environ.get("UNSLOTH_TAURI_UPDATE") == "1":
-        if verbose:
-            typer.echo("  refresh-launcher  skipped (Tauri update)")
-        return
-    _refresh_desktop_shortcuts(verbose = verbose)
+    """Upstream updates are unavailable on the NYX fork."""
+    typer.echo("NYX standalone does not accept Unsloth Studio updates.", err = True)
+    raise typer.Exit(code = 2)
 
 
 def _discard_orphaned_stage() -> None:

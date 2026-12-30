@@ -3,8 +3,6 @@
 
 import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { Button } from "@/components/ui/button";
-import { usePlatformStore } from "@/config/env";
-import { getAuthToken } from "@/features/auth";
 import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
@@ -14,7 +12,7 @@ import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
 import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
 import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -27,7 +25,7 @@ import {
   NewReleasesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { InferenceEnginesSection } from "@/features/model-picker/components/inference-engines";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { StandaloneEnvironmentSection } from "./resources-tab";
@@ -39,101 +37,9 @@ import {
   StudioVersionSection,
 } from "../components/studio-version-section";
 import { formatAboutDiagnostics } from "../lib/about-diagnostics";
-import {
-  type DockerInstall,
-  type UpdateInstallSource,
-  UpdateStudioInstructions,
-} from "../components/update-studio-instructions";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
-type ApiObject = Record<string, unknown>;
-
-const INSTALL_SOURCE_KEY = "install_source";
-const DOCKER_IMAGE_KEY = "docker_image";
-const DOCKER_UPDATER_KEY = "docker_updater";
-const DOCKER_EPHEMERAL_HOME_KEY = "docker_ephemeral_home";
-const DOCKER_EPHEMERAL_PROJECTS_KEY = "docker_ephemeral_projects";
-const DOCKER_EPHEMERAL_SKILLS_KEY = "docker_ephemeral_skills";
-const DOCKER_MODEL_VOLUMES_KEY = "docker_model_volumes";
-
-const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
-  "pypi",
-  "editable",
-  "local_path",
-  "vcs",
-  "local_repo",
-  "docker",
-  "unknown",
-]);
-
-function isUpdateInstallSource(value: unknown): value is UpdateInstallSource {
-  return (
-    typeof value === "string" &&
-    UPDATE_INSTALL_SOURCES.has(value as UpdateInstallSource)
-  );
-}
-
-type InstallSourceInfo = {
-  installSource: UpdateInstallSource;
-  docker: DockerInstall | null;
-};
-
-const UNKNOWN_INSTALL: InstallSourceInfo = {
-  installSource: "unknown",
-  docker: null,
-};
-
-async function fetchInstallSource(): Promise<InstallSourceInfo> {
-  if (isTauri) {
-    return UNKNOWN_INSTALL;
-  }
-
-  const token = getAuthToken();
-  if (!token) {
-    return UNKNOWN_INSTALL;
-  }
-
-  try {
-    const headers = new Headers();
-    headers.set("Authorization", `Bearer ${token}`);
-    const res = await fetch(apiUrl("/api/studio/install-source"), { headers });
-    if (!res.ok) {
-      return UNKNOWN_INSTALL;
-    }
-    const data = (await res.json()) as ApiObject;
-    const installSource = data[INSTALL_SOURCE_KEY];
-    const dockerImage = data[DOCKER_IMAGE_KEY];
-    const folder = (key: string) => {
-      const path = data[key];
-      return typeof path === "string" ? path : undefined;
-    };
-    const strings = (key: string) => {
-      const values = data[key];
-      return Array.isArray(values) ? values : undefined;
-    };
-    return {
-      installSource: isUpdateInstallSource(installSource)
-        ? installSource
-        : "unknown",
-      docker:
-        typeof dockerImage === "string"
-          ? {
-              image: dockerImage,
-              updater: data[DOCKER_UPDATER_KEY] === true,
-              ephemeralHome: folder(DOCKER_EPHEMERAL_HOME_KEY),
-              ephemeralProjects: strings(DOCKER_EPHEMERAL_PROJECTS_KEY),
-              ephemeralSkills: folder(DOCKER_EPHEMERAL_SKILLS_KEY),
-              modelVolumes: strings(DOCKER_MODEL_VOLUMES_KEY),
-            }
-          : null,
-    };
-  } catch {
-    return UNKNOWN_INSTALL;
-  }
-}
-
-// Every reported runtime: a dual CUDA+XPU build reports both.
 type RuntimeRow = { labelKey: TranslationKey; version: string };
 
 function acceleratorRuntimes(hw: HardwareInfo): RuntimeRow[] {
@@ -165,8 +71,6 @@ function aboutGpuMemoryText(
 
 export function AboutTab() {
   const t = useT();
-  const deviceType = usePlatformStore((s) => s.deviceType);
-  const defaultShell = deviceType === "windows" ? "windows" : "unix";
   const hw = useHardwareInfo();
   const systemInfo = useSystemInfo();
   const [llamaStatus, setLlamaStatus] = useState<LlamaUpdateStatus | null>(
@@ -174,18 +78,7 @@ export function AboutTab() {
   );
   const [npuStatus] = useNpuStatus();
   const runtimes = acceleratorRuntimes(hw);
-  const updateSectionRef = useRef<HTMLDivElement | null>(null);
-  const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
-  const consumeScrollTarget = useSettingsDialogStore(
-    (s) => s.consumeScrollTarget,
-  );
   const [shutdownOpen, setShutdownOpen] = useState(false);
-  const [installSource, setInstallSource] = useState<
-    UpdateInstallSource | "loading"
-  >("loading");
-  const [dockerInstall, setDockerInstall] = useState<DockerInstall | null>(
-    null,
-  );
   const desktopAppVersion = useDesktopAppVersion();
   const [studioVersions, setStudioVersions] = useState<StudioVersions>({
     packageVersion: null,
@@ -201,31 +94,12 @@ export function AboutTab() {
         setStudioVersions(versions);
       }
     });
-    fetchInstallSource().then((next) => {
-      if (!canceled) {
-        setInstallSource(next.installSource);
-        setDockerInstall(next.docker);
-      }
-    });
-
     return () => {
       canceled = true;
     };
   }, []);
 
-  useEffect(() => {
-    if (scrollTarget !== "about-updates") {
-      return;
-    }
-    const frame = window.requestAnimationFrame(() => {
-      updateSectionRef.current?.scrollIntoView({
-        block: "start",
-        behavior: "smooth",
-      });
-      consumeScrollTarget("about-updates");
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [consumeScrollTarget, scrollTarget]);
+
 
   function handleCopyDiagnostics() {
     const text = formatAboutDiagnostics({
@@ -279,19 +153,6 @@ export function AboutTab() {
       <InferenceEnginesSection />
 
       <StandaloneEnvironmentSection />
-
-      <div ref={updateSectionRef} className="scroll-mt-5">
-        <SettingsSection title={t("settings.about.updates")}>
-          <div className="py-2">
-            <UpdateStudioInstructions
-              defaultShell={defaultShell}
-              installSource={isTauri ? null : installSource}
-              docker={dockerInstall}
-              showTitle={false}
-            />
-          </div>
-        </SettingsSection>
-      </div>
 
       {hw.gpus.length > 0 || runtimes.length > 0 ? (
         <SettingsSection title={t("settings.about.hardware")}>

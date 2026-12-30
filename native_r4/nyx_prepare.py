@@ -82,9 +82,17 @@ def configure(registry, methods=None):
     return result
 
 
+def source_profile(folder):
+    # Only the integrated trainer uses the checkout-local catalog. Preserve
+    # the existing receipt and replay behavior for exported training jobs.
+    if folder == Path(__file__).parent and os.getenv("NYX_STANDALONE") == "1":
+        return configure(folder / "nyx_catalog.json", folder / "methods.json")
+    profile = folder / "nyx_sources.json"
+    return json.loads(profile.read_text(encoding="utf8"), object_pairs_hook=unique)
+
+
 def sources(folder):
-    profile = folder/"nyx_sources.json"
-    cfg = json.loads(profile.read_text(encoding="utf8"),object_pairs_hook=unique)
+    cfg = source_profile(folder)
     catalog, fingerprint = registry_snapshot(cfg["registry"])
     mode = os.getenv("NYX_R4_MODE","original")
     require(mode in {"original","title","description"}, "invalid NYX_R4_MODE")
@@ -268,7 +276,7 @@ def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status,
     catalog,data,metadata=sources(Path(__file__).parent)
     status(f"NYX: {len(catalog)} verified IDs, mode {metadata['mode']}")
     raw=Path(path).read_bytes()
-    profile=json.loads((Path(__file__).parent/"nyx_sources.json").read_text(encoding="utf8"))
+    profile=source_profile(Path(__file__).parent)
     replay=profile.get("replay")
     source,a,b,receipt=plan_upload(raw,catalog,seed,replay,status)
     require(canonical(source)==canonical(rows),"source changed or sliced")

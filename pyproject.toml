@@ -61,6 +61,7 @@ version = {attr = "unsloth._version.__version__"}
 include-package-data = true
 
 [tool.setuptools.package-data]
+native_r4 = ["nyx_catalog.json", "methods.json"]
 "unsloth._vendor.clef" = ["LICENSE", "README.md", "clef_manifest.json"]
 unsloth_cli = ["codex_fallback_prompt.md", "codex_lean_prompt.md", "pi_subagent.ts"]
 studio = [
@@ -112,7 +113,7 @@ studio = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["unsloth*", "unsloth_cli*", "studio", "studio.backend*"]
+include = ["native_r4", "r2", "unsloth*", "unsloth_cli*", "studio", "studio.backend*"]
 exclude = [
     "images*",
     "tests*",
