@@ -1,0 +1,95 @@
+import asyncio
+import os
+from pathlib import Path
+import sys
+import tempfile
+from threading import Event
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+from native_r4 import chat
+from r2.turn import Method, digest
+
+
+class Chat(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cache=tempfile.TemporaryDirectory()
+        self.addCleanup(self.cache.cleanup)
+        self.cp=NS(name="clef-ft:one",source=self.cache.name,layout="clef")
+        raw=b"trusted procedure"
+        Path(self.cache.name,"m.md").write_bytes(raw)
+        method=Method("M","D","S","title","m.md",digest(raw),"scope")
+        self.engine=NS(context_length=1000,_llama_post_json=self.render)
+        self.event=Event()
+        self.calls=[]
+        self.route="selected"
+        async def decide(cp,state,q):
+            k,=q
+            self.calls.append((cp.name,k,state))
+            a=dict(type="choice",choice=self.route) if k=="route" else dict(type="noul",noul=.8)
+            return dict(model=cp.name,answers={k:a})
+        async def disconnected():
+            return False
+        self.req=NS(is_disconnected=disconnected)
+        api=NS(catalog=NS(default_checkpoint=lambda:self.cp,Checkpoint=NS),
+               QuestionIn=NS(model_validate=lambda x:x),_decide=decide)
+        for ctx in (
+            patch.dict(os.environ,NYX_CHAT="1",NYX_METHOD_REPO="fixture"),
+            patch.dict(sys.modules,{"routes":NS(systemone=api),
+                "utils":NS(systemone_settings=NS(get_enabled=lambda:True)),
+                "utils.account_context":NS(is_owner_context=lambda:True)}),
+            patch.object(chat,"catalog_files",return_value=(self.cache,(method,))),
+        ):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        self.body=dict(messages=[dict(role="user",content="request")],stream=True,max_tokens=60)
+        self.close=False
+
+    def render(self,path,body):
+        if path=="/tokenize":
+            return dict(tokens=[1,2,3])
+        self.assertEqual(path,"/apply-template")
+        tail=body["messages"][-1].get("reasoning_content","")
+        return dict(prompt="request<think>"+tail+("</think>" if self.close else ""))
+
+    async def bind(self):
+        return await chat.bind(self.engine,self.body["messages"],self.req,self.event,True)
+
+    async def test_selected_tools_and_switch(self):
+        apply=await self.bind()
+        for stream in (True,False):
+            body=dict(self.body,stream=stream,tools=[{"type":"function"}])
+            out=apply(self.engine,body,self.event)
+            self.assertEqual(out["messages"][-1]["reasoning_content"],"trusted procedure")
+            self.assertEqual(len(body["messages"]),1)
+            self.assertEqual(out["tools"],body["tools"])
+            self.assertEqual(out["stream"],stream)
+            self.assertIs(apply(self.engine,out,self.event),out)
+        self.assertEqual(len(self.calls),2)
+        self.cp=NS(name="clef-ft:two",source=self.cache.name,layout="clef")
+        self.route="direct"
+        self.assertIsNone(await self.bind())
+        self.assertEqual(self.calls[-1],("clef-ft:two","route","request"))
+
+    async def test_cancel(self):
+        apply=await self.bind()
+        self.event.set()
+        with self.assertRaises(RuntimeError):
+            apply(self.engine,self.body,self.event)
+
+    async def test_template_failure(self):
+        apply=await self.bind()
+        self.close=True
+        with self.assertLogs("nyx.chat",level="WARNING"):
+            self.assertIs(apply(self.engine,self.body,self.event),self.body)
+
+    async def test_unavailable(self):
+        with patch.object(sys.modules["routes"].systemone,"_decide",side_effect=TimeoutError):
+            with self.assertLogs("nyx.chat",level="WARNING"):
+                self.assertIsNone(await self.bind())
+
+    async def test_disabled(self):
+        with patch.dict(os.environ,NYX_CHAT="0"):
+            self.assertIsNone(await self.bind())
+        self.assertEqual(self.calls,[])
