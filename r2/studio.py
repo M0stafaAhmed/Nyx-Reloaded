@@ -44,6 +44,7 @@ class Prepared:
     wire: bytes = field(repr=False)
     tokens: int
     render_sha256: str
+    channel: str = "none"
 
 
 class StudioTurn:
@@ -101,19 +102,23 @@ class StudioTurn:
             body["messages"].extend([call, result])
         rendered = None
         token_count = None
+        channel = "none"
 
         def measure(**parts):
-            nonlocal rendered, token_count
+            nonlocal rendered, token_count, channel
             rendered = self._render(body)
             if parts["methods"]:
-                prefix = rendered.rstrip().removesuffix("<think>").rstrip()
+                gemma_open = "<|channel>thought\n"
+                baseline = rendered.rstrip()
+                gemma = baseline.endswith(("<|turn>model", gemma_open.rstrip()))
+                prefix = baseline.removesuffix(gemma_open.rstrip() if gemma else "<think>").rstrip()
                 content = "\n\n".join(parts["methods"])
                 if any(m in rendered for m in parts["methods"]):
                     raise Blocked("method content already present")
                 body.update(continue_final_message=True, add_generation_prompt=False)
                 # Probe only the renderer. Never generate tokens to try a format.
                 variants = [("reasoning", {"content": "", "reasoning_content": content})]
-                if native is not None:
+                if native is not None and not gemma:
                     variants.extend([
                         ("reasoning-open", {"content": "", "reasoning_content": "<think>\n" + content}),
                         ("explicit-open", {"content": "<think>\n" + content}),
@@ -131,6 +136,19 @@ class StudioTurn:
                         issues.append(mode+"=prefix-changed")
                         continue
                     suffix = candidate[len(prefix):].lstrip()
+                    # llama.cpp's Gemma parser opens the thought channel itself.
+                    # Never accept a second delimiter nested in a native channel.
+                    if gemma or "<|channel>" in suffix or "<channel|>" in suffix:
+                        if (mode != "reasoning" or not suffix.startswith(gemma_open)
+                                or suffix[len(gemma_open):].strip() != expected
+                                or candidate.count(expected) != 1
+                                or suffix.count("<|channel>") != 1
+                                or any(t in suffix for t in ("<channel|>", "<turn|>", "<|turn>", "<think>", "</thought>"))):
+                            raise Blocked("Gemma thought channel mismatch")
+                        channel = "gemma4-thought"
+                        body["messages"] = trial["messages"]
+                        rendered = candidate
+                        break
                     before, opening, inside = suffix.partition("<think>")
                     valid = (opening and inside.strip() == expected and candidate.count(expected) == 1
                              and "</think>" not in before)
@@ -149,6 +167,7 @@ class StudioTurn:
                         valid = (control.startswith(prefix) and
                                  control[len(prefix):].lstrip().rstrip() == before + marker)
                     if valid:
+                        channel = "think"
                         body["messages"] = trial["messages"]
                         rendered = candidate
                         break
@@ -165,7 +184,7 @@ class StudioTurn:
 
         self.turn.prepare(exchanges, measure, context=self._context,
                           generation=body.get("max_tokens"), tools=self._reserve)
-        return Prepared(json.dumps(body).encode(), token_count, digest(rendered.encode()))
+        return Prepared(json.dumps(body).encode(), token_count, digest(rendered.encode()), channel)
 
     def complete(self, exchanges=()):
         request = self.prepare(exchanges)
