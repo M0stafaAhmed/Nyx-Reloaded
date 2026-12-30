@@ -115,7 +115,7 @@ class StudioTurn:
                 variants = [("reasoning", {"content": "", "reasoning_content": content})]
                 if native is not None:
                     variants.extend([
-                        ("reasoning-only", {"reasoning_content": content}),
+                        ("reasoning-open", {"content": "", "reasoning_content": "<think>\n" + content}),
                         ("explicit-open", {"content": "<think>\n" + content}),
                     ])
                 issues = []
@@ -131,12 +131,29 @@ class StudioTurn:
                         issues.append(mode+"=prefix-changed")
                         continue
                     suffix = candidate[len(prefix):].lstrip()
-                    if (suffix.startswith("<think>") and suffix[7:].strip() == expected
-                            and candidate.count(expected) == 1):
+                    before, opening, inside = suffix.partition("<think>")
+                    valid = (opening and inside.strip() == expected and candidate.count(expected) == 1
+                             and "</think>" not in before)
+                    if valid and before:
+                        # Separate the template's own assistant header from supplied text.
+                        # Require the same header with an independent, content-free probe.
+                        from uuid import uuid4
+                        marker = uuid4().hex
+                        probe = dict(fields)
+                        probe["reasoning_content" if "reasoning_content" in fields else "content"] = marker
+                        reference = dict(body, messages=body["messages"] + [{"role":"assistant", **probe}])
+                        try:
+                            control = self._render(reference)
+                        except Blocked:
+                            control = ""
+                        valid = (control.startswith(prefix) and
+                                 control[len(prefix):].lstrip().rstrip() == before + marker)
+                    if valid:
                         body["messages"] = trial["messages"]
                         rendered = candidate
                         break
-                    issues.append(f"{mode}=open:{suffix.count('<think>')},close:{suffix.count('</think>')},copies:{suffix.count(expected)}")
+                    lead, found, tail = suffix.partition(expected)
+                    issues.append(f"{mode}=open:{suffix.count('<think>')},close:{suffix.count('</think>')},copies:{suffix.count(expected)},before:{len(before) if opening else -1},after:{len(tail.strip()) if found else -1},eos:{tail.strip() in ('<|im_end|>', '</s>', '<|endoftext|>')}")
                 else:
                     raise Blocked("template did not preserve methods | method prefill mismatch " + " ".join(issues))
             tokens = self._engine("/tokenize", {"model": body["model"], "content": rendered,
