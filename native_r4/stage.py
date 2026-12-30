@@ -123,7 +123,7 @@ def upgrade(root, registry, methods=None, replay=None):
     code=(HERE/"nyx_prepare.py").read_bytes()
     compile(code,str(target),"exec")
     existing=target.read_bytes()
-    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest() not in {OLD,"e7e8dc28f76511c9b754989cd21411d7b028327748bceccc365ab52df8604cf8","07db51bfb62ae8ebe56fc2befb683cd971d9fa10be122c27183ea3cecaa2095f"}:
+    if existing!=code and hashlib.sha256(existing.replace(b"\r\n",b"\n")).hexdigest() not in {OLD,"b7f7cf37a0c9cfc4b68732085ac1b70a7315728c0c16c7dfeec5a26a45821e84","e7e8dc28f76511c9b754989cd21411d7b028327748bceccc365ab52df8604cf8","07db51bfb62ae8ebe56fc2befb683cd971d9fa10be122c27183ea3cecaa2095f"}:
         raise ValueError("Local preparation edits detected. Preserve them and stage a fresh export.")
     cfg=configure(registry,methods)
     if replay is not None:
