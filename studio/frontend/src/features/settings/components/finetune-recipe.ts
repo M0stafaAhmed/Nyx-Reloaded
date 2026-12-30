@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { type FineTuneFormat, buildFineTuneJsonl } from "@/features/chat";
+import { saveRecipe } from "@/features/data-recipes/data/recipes-db";
+import { createEmptyRecipePayload } from "@/features/recipe-studio";
+import { inspectSeedUpload } from "@/features/recipe-studio/api";
+import { uploadTrainingDataset } from "@/features/training/api/datasets-api";
+import { useTrainingConfigStore } from "@/features/training/stores/training-config-store";
+import { toast } from "@/lib/toast";
+
+function base64FromString(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  // biome-ignore lint/style/useNamingConvention: constant
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+export async function createFineTuneRecipeFromChats(
+  format: FineTuneFormat = "openai",
+): Promise<string | null> {
+  const { lines, conversations } = await buildFineTuneJsonl(format);
+  if (conversations === 0) {
+    toast.info("No chats with a user and assistant exchange to export.");
+    return null;
+  }
+
+  const dateLabel = new Date().toISOString().slice(0, 10);
+  const suffix = format === "openai" ? "" : `-${format}`;
+  const filename = `chat-finetune${suffix}-${dateLabel}.jsonl`;
+  const inspected = await inspectSeedUpload({
+    filename,
+    content_base64: base64FromString(lines.join("\n")),
+    preview_size: 10,
+  });
+
+  const payload = createEmptyRecipePayload();
+  payload.recipe.seed_config = {
+    source: {
+      seed_type: "local",
+      path: inspected.resolved_path,
+    },
+    sampling_strategy: "ordered",
+    selection_strategy: null,
+  };
+  payload.ui.nodes = [{ id: "seed", x: 0, y: 0, width: 400 }];
+  payload.ui.seed_source_type = "local";
+  payload.ui.seed_columns = inspected.columns;
+  payload.ui.seed_preview_rows = inspected.preview_rows ?? [];
+  payload.ui.local_file_name = filename;
+
+  const record = await saveRecipe({
+    name: `Chat fine-tuning ${dateLabel}`,
+    payload,
+  });
+  return record.id;
+}
+
+export async function loadFineTuneDatasetInTrainTab(
+  format: FineTuneFormat = "openai",
+): Promise<boolean> {
+  const { lines, conversations } = await buildFineTuneJsonl(format);
+  if (conversations === 0) {
+    toast.info("No chats with a user and assistant exchange to export.");
+    return false;
+  }
+
+  const dateLabel = new Date().toISOString().slice(0, 10);
+  const suffix = format === "openai" ? "" : `-${format}`;
+  const file = new File(
+    [lines.join("\n")],
+    `chat-finetune${suffix}-${dateLabel}.jsonl`,
+    { type: "application/x-ndjson" },
+  );
+  const uploaded = await uploadTrainingDataset(file);
+  useTrainingConfigStore.getState().selectLocalDataset(uploaded.stored_path);
+  return true;
+}

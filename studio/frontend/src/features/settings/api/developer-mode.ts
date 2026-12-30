@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { authFetch } from "@/features/auth";
+import { readFastApiError } from "@/lib/format-fastapi-error";
+
+export type DeveloperModeSettings = {
+  videoCpu: boolean;
+  videoCpuSetting: boolean;
+  defaultVideoCpu: boolean;
+  videoCpuEnvOverride: boolean | null;
+  videoCpuApplicable: boolean;
+  hostRamBytes: number | null;
+  minRamBytes: number;
+  claudeAgent: boolean;
+  claudeAgentEnvOverride: boolean | null;
+};
+
+export type DeveloperModePatch = { videoCpu?: boolean; claudeAgent?: boolean };
+
+type ApiDeveloperModeSettings = {
+  video_cpu: boolean;
+  video_cpu_setting: boolean;
+  default_video_cpu: boolean;
+  video_cpu_env_override: boolean | null;
+  video_cpu_applicable: boolean;
+  host_ram_bytes: number | null;
+  min_ram_bytes: number;
+  claude_agent?: boolean;
+  claude_agent_env_override?: boolean | null;
+};
+
+export function developerModeFromApi(
+  settings: ApiDeveloperModeSettings,
+): DeveloperModeSettings {
+  return {
+    videoCpu: settings.video_cpu,
+    videoCpuSetting: settings.video_cpu_setting,
+    defaultVideoCpu: settings.default_video_cpu,
+    videoCpuEnvOverride: settings.video_cpu_env_override ?? null,
+    videoCpuApplicable: settings.video_cpu_applicable,
+    hostRamBytes: settings.host_ram_bytes ?? null,
+    minRamBytes: settings.min_ram_bytes,
+    claudeAgent: settings.claude_agent === true,
+    claudeAgentEnvOverride: settings.claude_agent_env_override ?? null,
+  };
+}
+
+export async function loadDeveloperModeSettings(): Promise<DeveloperModeSettings> {
+  const res = await authFetch("/api/settings/developer-mode");
+  if (!res.ok) {
+    throw new Error(
+      await readFastApiError(res, "Failed to load Developer mode settings"),
+    );
+  }
+  return developerModeFromApi(await res.json());
+}
+
+export async function updateDeveloperModeSettings(
+  patch: DeveloperModePatch,
+): Promise<DeveloperModeSettings> {
+  const res = await authFetch("/api/settings/developer-mode", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(patch.videoCpu === undefined ? {} : { video_cpu: patch.videoCpu }),
+      ...(patch.claudeAgent === undefined
+        ? {}
+        : { claude_agent: patch.claudeAgent }),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await readFastApiError(res, "Failed to update Developer mode settings"),
+    );
+  }
+  return developerModeFromApi(await res.json());
+}

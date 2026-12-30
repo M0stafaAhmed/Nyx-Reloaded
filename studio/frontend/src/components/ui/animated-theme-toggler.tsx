@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
+
+import { prefersReducedMotion } from "@/features/settings/stores/appearance-custom-store"
+import { setTheme } from "@/features/settings/stores/theme-store"
+import { isWebKitGTK } from "./theme-view-transition"
+
+export function useAnimatedThemeToggle(duration = 400) {
+  const [isDark, setIsDark] = useState(false)
+  const anchorRef = useRef<HTMLElement | null>(null)
+  const inFlightRef = useRef(false)
+
+  useEffect(() => {
+    const updateTheme = () => {
+      setIsDark(document.documentElement.classList.contains("dark"))
+    }
+    updateTheme()
+    const observer = new MutationObserver(updateTheme)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    })
+    return () => observer.disconnect()
+  }, [])
+
+  const toggleTheme = useCallback(async () => {
+    if (inFlightRef.current) return
+    const anchorRect = anchorRef.current?.getBoundingClientRect() ?? null
+
+    const applyTheme = () => {
+      flushSync(() => {
+        // React state can lag the DOM mid-transition.
+        const nextDark = !document.documentElement.classList.contains("dark")
+        setIsDark(nextDark)
+        setTheme(nextDark ? "dark" : "light")
+      })
+    }
+
+    // startViewTransition can crash WebKitGTK.
+    if (
+      !document.startViewTransition ||
+      prefersReducedMotion() ||
+      isWebKitGTK(navigator.platform, navigator.userAgent)
+    ) {
+      applyTheme()
+      return
+    }
+
+    inFlightRef.current = true
+    try {
+      const transition = document.startViewTransition(applyTheme)
+      await transition.ready
+
+      if (anchorRect) {
+        const { top, left, width, height } = anchorRect
+        const x = left + width / 2
+        const y = top + height / 2
+        const maxRadius = Math.hypot(
+          Math.max(left, window.innerWidth - left),
+          Math.max(top, window.innerHeight - top)
+        )
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${maxRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration,
+            easing: "ease-in-out",
+            pseudoElement: "::view-transition-new(root)",
+          }
+        )
+      }
+      await transition.finished
+    } catch {
+      // Skipped: theme still applies.
+    } finally {
+      inFlightRef.current = false
+    }
+  }, [duration])
+
+  return { isDark, toggleTheme, anchorRef }
+}

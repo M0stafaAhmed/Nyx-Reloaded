@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+/** @/ fails in Node tests. */
+
+const BYTES_PER_GIB = 1024 ** 3;
+
+export function formatGiB(gib: number): string {
+  if (!Number.isFinite(gib) || gib <= 0) return "0 GiB";
+  return `${gib < 10 ? gib.toFixed(1) : Math.round(gib)} GiB`;
+}
+
+export function formatBytesGiB(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  return `${(safe / BYTES_PER_GIB).toFixed(2)} GiB`;
+}
+
+export function formatKvRate(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KiB";
+  const kib = bytes / 1024;
+  if (kib < 1024) return `${kib < 10 ? kib.toFixed(1) : Math.round(kib)} KiB`;
+  const mib = kib / 1024;
+  return `${mib < 10 ? mib.toFixed(1) : Math.round(mib)} MiB`;
+}

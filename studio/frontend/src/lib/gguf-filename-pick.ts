@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+export interface GgufFilenameCandidate {
+  filename?: unknown;
+  quant?: unknown;
+  downloaded?: unknown;
+}
+
+function asName(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+export const isGgufName = (value: string): boolean =>
+  value.toLowerCase().endsWith(".gguf");
+
+export function pickGgufFilename(
+  variants: readonly GgufFilenameCandidate[],
+  quant?: string | null,
+): string | null {
+  const listed = variants.flatMap((v) => {
+    const filename = asName(v.filename);
+    return filename && isGgufName(filename)
+      ? [
+          {
+            filename,
+            quant: asName(v.quant),
+            downloaded: v.downloaded === true,
+          },
+        ]
+      : [];
+  });
+  const wanted = quant?.trim() || null;
+
+  if (wanted && isGgufName(wanted)) {
+    const match = listed.find(
+      (v) => v.filename.toLowerCase() === wanted.toLowerCase(),
+    );
+    return match?.filename ?? wanted;
+  }
+  // Labels can repeat; a stale label returns null, never the fallbacks.
+  if (wanted) {
+    const byLabel = listed.filter(
+      (v) => v.quant?.toLowerCase() === wanted.toLowerCase(),
+    );
+    return (byLabel.find((v) => v.downloaded) ?? byLabel[0])?.filename ?? null;
+  }
+  const downloaded = listed.filter((v) => v.downloaded);
+  if (downloaded.length === 1) return downloaded[0].filename;
+  if (listed.length === 1) return listed[0].filename;
+  return null;
+}

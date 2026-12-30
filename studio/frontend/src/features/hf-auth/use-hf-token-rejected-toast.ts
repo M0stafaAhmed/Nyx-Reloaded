@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { useT } from "@/i18n";
+import { subscribeHfTokenRejected } from "@/lib/hf-token-rejection";
+import { toast } from "@/lib/toast";
+import { useEffect } from "react";
+
+export function useHfTokenRejectedToast(): void {
+  const t = useT();
+  useEffect(
+    () =>
+      subscribeHfTokenRejected((event) => {
+        if (event !== "rejected") return;
+        toast.error(t("studio.modelPicker.tokenRejectedTitle"), {
+          id: "hf-token-rejected",
+          description: t("studio.modelPicker.tokenRejectedAnonymousBody"),
+        });
+      }),
+    [t],
+  );
+}

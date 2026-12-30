@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { cn } from "@/lib/utils";
+import type { MouseEvent, ReactNode } from "react";
+
+const CONTROL = "button, input, select, textarea, a[href], [role='switch']";
+
+export function FieldLabel({
+  htmlFor,
+  className,
+  children,
+}: {
+  htmlFor: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const onClick = (event: MouseEvent<HTMLLabelElement>) => {
+    if (!(event.target as Element).closest(CONTROL)) event.preventDefault();
+  };
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: only cancels the label
+    <label
+      htmlFor={htmlFor}
+      onClick={onClick}
+      className={cn("cursor-default!", className)}
+    >
+      {children}
+    </label>
+  );
+}
+
+export function FieldTag({ children }: { children: ReactNode }) {
+  return (
+    <span className="ml-1.5 text-ui-11p5 font-normal text-muted-foreground/70">
+      {children}
+    </span>
+  );
+}
+
+export function Field({
+  label,
+  optional = false,
+  hint,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  optional?: boolean;
+  hint?: string;
+  htmlFor: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid gap-2">
+      <FieldLabel
+        className="text-ui-13 font-medium text-foreground"
+        htmlFor={htmlFor}
+      >
+        {label}
+        {optional ? <FieldTag>Optional</FieldTag> : null}
+      </FieldLabel>
+      {children}
+      {hint ? (
+        <p className="text-ui-12 leading-normal text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import type { ProviderApiType } from "@/features/chat/api/providers-api";
+// eslint-disable-next-line no-restricted-imports -- Connection contract has no React dependencies.
+import type { CustomReasoningConfig } from "@/features/chat/custom-reasoning";
+import {
+  modelCatalogVersion,
+  parseExternalModelId,
+  reconcilePinnedReasoningEffort,
+  subscribeModelCatalog,
+  useChatRuntimeStore,
+  useExternalProvidersStore,
+} from "@/features/chat";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  externalReasoningTakesEffort,
+  getExternalMaxOutputTokens,
+  getExternalMinOutputTokens,
+  getExternalReasoningCapabilities,
+} from "@/features/chat/provider-capabilities";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { ensureServedWindow } from "@/features/chat/served-window-refresh";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { servedWindowsVersion, subscribeServedWindows } from "@/features/chat/served-windows";
+import { useWindowForm } from "@/stores/window-drafts";
+import { useEffect, useSyncExternalStore } from "react";
+import { useModelReasoningEffortStore } from "./model-reasoning-effort";
+
+const FOLLOW_CHAT = "__follow_chat__";
+
+export function ConnectedModelSettingsDialog({
+  open,
+  onOpenChange,
+  checkpointId,
+  displayName,
+  modelId,
+  providerType,
+  apiType,
+  baseUrl,
+  isReasoningProvider,
+  reasoningConfig,
+  connectionMaxOutputTokens,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  checkpointId: string;
+  displayName: string;
+  modelId: string;
+  providerType: string;
+  apiType?: ProviderApiType;
+  baseUrl?: string | null;
+  isReasoningProvider?: boolean;
+  reasoningConfig?: CustomReasoningConfig;
+  connectionMaxOutputTokens?: number | null;
+}) {
+  const remembered = useChatRuntimeStore(
+    (state) => state.paramsByModel[checkpointId],
+  );
+  const rememberParamsPerModel = useChatRuntimeStore(
+    (state) => state.rememberParamsPerModel,
+  );
+  const setRememberedParamsForModel = useChatRuntimeStore(
+    (state) => state.setRememberedParamsForModel,
+  );
+  const chatMaxTokens = useChatRuntimeStore((state) => state.params.maxTokens);
+  const isLiveModel = useChatRuntimeStore(
+    (state) => state.params.checkpoint === checkpointId,
+  );
+  const pinnedEffort = useModelReasoningEffortStore(
+    (state) => state.effortByModel[checkpointId],
+  );
+  const setModelReasoningEffort = useModelReasoningEffortStore(
+    (state) => state.setModelReasoningEffort,
+  );
+
+  const connectionId = parseExternalModelId(checkpointId)?.providerId;
+  const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
+    id: connectionId,
+    isReasoningProvider,
+    reasoningConfig,
+    baseUrl,
+    apiType,
+  });
+  const efforts = externalReasoningTakesEffort(reasoning)
+    ? reasoning.reasoningEffortLevels.filter((level) => level !== "none")
+    : [];
+
+  useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
+  useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
+  const connection = useExternalProvidersStore((state) =>
+    state.providers.find((provider) => provider.id === connectionId),
+  );
+  useEffect(() => {
+    if (open) ensureServedWindow(connection);
+  }, [connection, open]);
+  const minCap = getExternalMinOutputTokens(providerType);
+  const maxCap = getExternalMaxOutputTokens(
+    providerType,
+    modelId,
+    connectionMaxOutputTokens,
+    connection,
+  );
+  const clampCap = (value: number) =>
+    Math.min(Math.max(value, minCap), maxCap);
+
+  // null is untouched, so Save keeps newer values.
+  const { field, forget } = useWindowForm(
+    `connected-model:${checkpointId}`,
+    (): Record<"prompt" | "cap" | "effort", string | null> => ({
+      prompt: null,
+      cap: null,
+      effort: null,
+    }),
+    [],
+    () => ({
+      prompt: remembered?.systemPrompt ?? "",
+      cap: String(remembered?.maxTokens ?? ""),
+      effort: pinnedEffort ?? null,
+    }),
+  );
+  const [promptDraft, setPromptDraft] = field("prompt");
+  const [capDraft, setCapDraft] = field("cap");
+  const [effortDraft, setEffortDraft] = field("effort");
+  const systemPrompt = promptDraft ?? remembered?.systemPrompt ?? "";
+  const offered = (level: string): boolean =>
+    (efforts as readonly string[]).includes(level);
+  const liveEffortDraft =
+    effortDraft !== null && (effortDraft === FOLLOW_CHAT || offered(effortDraft))
+      ? effortDraft
+      : null;
+  const effort =
+    liveEffortDraft ??
+    (pinnedEffort && offered(pinnedEffort) ? pinnedEffort : FOLLOW_CHAT);
+  const maxTokens =
+    capDraft ?? String(clampCap(remembered?.maxTokens ?? chatMaxTokens));
+
+  function save() {
+    // parseInt reads 1e5 as 1.
+    const typedCap = Math.round(Number(maxTokens.trim()));
+    setRememberedParamsForModel(checkpointId, {
+      ...(promptDraft !== null ? { systemPrompt: promptDraft } : {}),
+      ...(capDraft !== null && Number.isFinite(typedCap) && typedCap > 0
+        ? { maxTokens: clampCap(typedCap) }
+        : {}),
+    });
+    if (liveEffortDraft !== null) {
+      const pinned = liveEffortDraft === FOLLOW_CHAT ? null : liveEffortDraft;
+      setModelReasoningEffort(checkpointId, pinned);
+      if (isLiveModel) {
+        reconcilePinnedReasoningEffort({
+          checkpoint: checkpointId,
+          caps: reasoning,
+          providerType,
+          apiType,
+        });
+      }
+    }
+    close();
+  }
+
+  function close() {
+    forget();
+    onOpenChange(false);
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{displayName} settings</DialogTitle>
+          <DialogDescription>
+            Model defaults. Chats with their own system prompt keep it.
+          </DialogDescription>
+        </DialogHeader>
+
+        {rememberParamsPerModel ? null : (
+          <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+            "Remember settings per model" is off in Settings → Chat, so the
+            prompt and output cap below are stored but never restored. Reasoning
+            effort is kept separately and still applies.
+          </p>
+        )}
+
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="connected-model-system-prompt">System prompt</Label>
+            <Textarea
+              id="connected-model-system-prompt"
+              value={systemPrompt}
+              onChange={(event) => {
+                const { value } = event.target;
+                setPromptDraft(value === (remembered?.systemPrompt ?? "") ? null : value);
+              }}
+              rows={5}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <Label htmlFor="connected-model-max-tokens">
+              Max output tokens
+              <span className="ml-1 font-normal text-muted-foreground">
+                ({minCap.toLocaleString()} to {maxCap.toLocaleString()})
+              </span>
+            </Label>
+            <Input
+              id="connected-model-max-tokens"
+              type="number"
+              min={minCap}
+              max={maxCap}
+              inputMode="numeric"
+              value={maxTokens}
+              onChange={(event) => setCapDraft(event.target.value)}
+              className="w-28"
+            />
+          </div>
+
+          {efforts.length > 0 ? (
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="connected-model-effort">Reasoning effort</Label>
+              <Select value={effort} onValueChange={setEffortDraft}>
+                <SelectTrigger id="connected-model-effort" className="w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={FOLLOW_CHAT}>Follow chat</SelectItem>
+                  {efforts.map((level) => (
+                    <SelectItem key={level} value={level}>
+                      {level}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button onClick={save}>Save</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

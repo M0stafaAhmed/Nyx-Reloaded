@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { authFetch } from "@/features/auth";
+import { readFastApiError } from "@/lib/format-fastapi-error";
+import type {
+  ModelCachePin,
+  TransformersUpgradeCheck,
+  TransformersUpgradeInfo,
+} from "../types";
+
+interface TransformersUpgradeCheckResponse {
+  requires_transformers_upgrade?: boolean;
+  transformers_upgrade?: TransformersUpgradeInfo | null;
+  requires_trust_remote_code?: boolean;
+  custom_code_fallback?: boolean | null;
+  latest_tier_active?: boolean;
+  forces_16bit?: boolean;
+  sidecar_keeps_4bit?: boolean;
+  install_breaks_exact_resume?: boolean;
+}
+
+export async function checkTransformersUpgrade(
+  modelName: string,
+  hfToken?: string | null,
+  options?: ModelCachePin & { resumeRunId?: string | null },
+): Promise<TransformersUpgradeCheck> {
+  const response = await authFetch(
+    "/api/inference/transformers-upgrade-check",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model_name: modelName,
+        hf_token: hfToken ?? null,
+        prefer_local_cache: options?.preferLocalCache ?? false,
+        model_local_path: options?.modelLocalPath ?? null,
+        model_snapshot_path: options?.modelSnapshotPath ?? null,
+        model_snapshot_repo_id: options?.modelSnapshotRepoId ?? null,
+        resume_run_id: options?.resumeRunId ?? null,
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await readFastApiError(response));
+  }
+  const data = (await response.json()) as TransformersUpgradeCheckResponse;
+  const upgrade = data.requires_transformers_upgrade
+    ? (data.transformers_upgrade ?? null)
+    : null;
+  return {
+    upgrade,
+    requiresTrustRemoteCode: Boolean(data.requires_trust_remote_code),
+    customCodeFallback: Boolean(
+      data.custom_code_fallback ?? data.requires_trust_remote_code,
+    ),
+    latestTierActive: Boolean(data.latest_tier_active),
+    forces16Bit: Boolean(data.forces_16bit),
+    sidecarKeeps4Bit: Boolean(data.sidecar_keeps_4bit),
+    installBreaksExactResume: Boolean(data.install_breaks_exact_resume),
+  };
+}
+
+interface InstallLatestTransformersResponse {
+  success: boolean;
+  version: string;
+  message: string;
+  model_unloaded?: boolean;
+  latest_version?: string | null;
+  latest_main_version?: string | null;
+  requires_consent?: boolean;
+  scan_status?: "clean" | "review" | "flagged" | null;
+}
+
+export async function installLatestTransformers(
+  version: string,
+  forceCancelActive = false,
+  auto = false,
+): Promise<InstallLatestTransformersResponse> {
+  const response = await authFetch(
+    "/api/inference/install-latest-transformers",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        version,
+        force_cancel_active: forceCancelActive,
+        auto,
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await readFastApiError(response));
+  }
+  return (await response.json()) as InstallLatestTransformersResponse;
+}

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { createRoute, lazyRouteComponent } from "@tanstack/react-router";
+import { requireAuth } from "../auth-guards";
+import { Route as rootRoute } from "./__root";
+
+const ExportPage = lazyRouteComponent(
+  () => import("@/features/export/export-page"),
+  "ExportPage",
+);
+
+export type ExportSearch = {
+  run?: string;
+  imageLora?: string;
+};
+
+export const Route = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/export",
+  staticData: { titleKey: "shell.navigation.export" },
+  beforeLoad: () => requireAuth(),
+  validateSearch: (search: Record<string, unknown>): ExportSearch => ({
+    run: typeof search.run === "string" ? search.run : undefined,
+    imageLora:
+      typeof search.imageLora === "string" ? search.imageLora : undefined,
+  }),
+  component: ExportPage,
+});

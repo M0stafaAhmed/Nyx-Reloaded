@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// Only the saving phase counts, not ready or null.
+
+export const SAVING_CHAT_CONTEXT = "saving_chat_context";
+
+export const WAITING_FOR_PREVIOUS_LOAD = "waiting_for_previous_load";
+
+export function watchSavingPhase(
+  read: (signal: AbortSignal) => Promise<{ phase: unknown }>,
+  onSaving: () => void,
+  opts: { intervalMs?: number; firstDelayMs?: number } = {},
+): { stop(): void } {
+  const intervalMs = opts.intervalMs ?? 1000;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight: AbortController | null = null;
+
+  const tick = async () => {
+    if (stopped) return;
+    const controller = new AbortController();
+    inFlight = controller;
+    try {
+      const progress = await read(controller.signal);
+      if (!stopped && progress?.phase === SAVING_CHAT_CONTEXT) onSaving();
+    } catch {
+      // Retry next tick.
+    }
+    if (inFlight === controller) inFlight = null;
+    if (!stopped) timer = setTimeout(() => void tick(), intervalMs);
+  };
+
+  timer = setTimeout(() => void tick(), opts.firstDelayMs ?? intervalMs);
+  return {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      inFlight?.abort();
+    },
+  };
+}
+
+export function isLoadInFlightPhase(phase: unknown): boolean {
+  return (
+    phase === "downloading" ||
+    phase === "finalizing" ||
+    phase === SAVING_CHAT_CONTEXT ||
+    phase === WAITING_FOR_PREVIOUS_LOAD
+  );
+}

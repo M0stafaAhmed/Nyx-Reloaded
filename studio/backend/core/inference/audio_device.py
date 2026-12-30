@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Choices match RAG_EMBED_DEVICE (core/rag/config.py)."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Optional
+
+__all__ = [
+    "AUDIO_DEVICE_CHOICES",
+    "audio_device_default",
+    "audio_device_env_locked",
+    "audio_device_forces_cpu",
+    "mask_accelerators_for_cpu_audio",
+    "normalize_audio_device",
+    "stt_device_default",
+    "stt_device_forces_cpu",
+]
+
+AUDIO_DEVICE_CHOICES = ("auto", "cpu", "gpu")
+
+_CPU_ALIASES = frozenset({"cpu", "ram", "cpu_ram", "system", "system_ram"})
+_GPU_ALIASES = frozenset(
+    {"gpu", "cuda", "rocm", "hip", "xpu", "mps", "metal", "accelerator", "accel"}
+)
+
+
+def normalize_audio_device(value: Optional[str]) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return "auto"
+    if text in _CPU_ALIASES:
+        return "cpu"
+    if text in _GPU_ALIASES:
+        return "gpu"
+    if text == "auto":
+        return "auto"
+    return "auto"
+
+
+def audio_device_default() -> str:
+    """Does not reach GGUF TTS: headless callers send gpu_memory_mode, gpu_layers"""
+    return normalize_audio_device(os.environ.get("UNSLOTH_AUDIO_DEVICE"))
+
+
+def audio_device_env_locked() -> bool:
+    return bool(str(os.environ.get("UNSLOTH_AUDIO_DEVICE") or "").strip())
+
+
+def stt_device_default() -> str:
+    if audio_device_env_locked():
+        return audio_device_default()
+    try:
+        from utils.stt_device_settings import get_stored_stt_device
+        return get_stored_stt_device()
+    except Exception:  # noqa: BLE001 - store unavailable: detect as before
+        return "auto"
+
+
+def stt_device_forces_cpu(value: Optional[str]) -> bool:
+    if value is None:
+        return stt_device_default() == "cpu"
+    return normalize_audio_device(value) == "cpu"
+
+
+def audio_device_forces_cpu(value: Optional[str]) -> bool:
+    if value is None:
+        return audio_device_default() == "cpu"
+    return normalize_audio_device(value) == "cpu"
+
+
+def audio_load_runs_on_cpu(
+    audio_type: Optional[str],
+    value: Optional[str],
+    model: Any = None,
+) -> bool:
+    if audio_device_forces_cpu(value) or getattr(model, "cpu_only", False):
+        return True
+    from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
+
+    if audio_type not in AUDIO_CPP_AUDIO_TYPES:
+        return False
+    from core.inference.audio_cpp_server import runtime_runs_on_cpu
+
+    return runtime_runs_on_cpu()
+
+
+def mask_accelerators_for_cpu_audio(env: dict) -> None:
+    """Before torch import; keep ROCR mask: clearing it exposes more agents."""
+    from utils.hidden_cuda import hidden_cuda
+
+    env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
+    env["HIP_VISIBLE_DEVICES"] = "-1"

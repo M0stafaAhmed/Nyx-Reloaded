@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  cachedRepoConfigId,
+  isNativeFileLabel,
+  isMaterializedOllamaLink,
+  normalizeGgufVariantIdentity,
+  normalizeModelIdentity,
+  splitQuantSuffix,
+} from "../model-config/model-identity";
+import {
+  adoptCachedRepoConfig,
+  isDefaultConfig,
+  listPerModelConfigs,
+} from "../model-config/per-model-config";
+import type { ApiModelOverride } from "./model-overrides";
+import {
+  fetchModelOverrides,
+  modelOverrideKey,
+  putModelOverride,
+  toApiOverride,
+} from "./model-overrides";
+
+// Bump if the filter admits more.
+const DONE_FLAG = "unsloth_model_overrides_backfilled_v3";
+
+function alreadyRan(): boolean {
+  try {
+    return window.localStorage.getItem(DONE_FLAG) === "1";
+  } catch {
+    return true;
+  }
+}
+
+function markRan(): void {
+  try {
+    window.localStorage.setItem(DONE_FLAG, "1");
+  } catch {
+    // Ignore: backfill is idempotent.
+  }
+}
+
+function normalizedOverrideKey(key: string): string {
+  const split = splitQuantSuffix(key);
+  if (!split) {
+    return modelOverrideKey(normalizeModelIdentity(key));
+  }
+  return modelOverrideKey(
+    normalizeModelIdentity(split[0]),
+    normalizeGgufVariantIdentity(split[1]),
+  );
+}
+
+function absentFields(
+  stored: ApiModelOverride,
+  config: Parameters<typeof toApiOverride>[0],
+): string[] {
+  const fields = Object.keys(toApiOverride(config));
+  if (typeof stored !== "object" || stored === null) {
+    return fields;
+  }
+  return fields.filter((field) => !(field in stored));
+}
+
+export async function backfillModelOverrides(): Promise<void> {
+  if (alreadyRan()) {
+    return;
+  }
+  // Uploaded under the path, an older cached-repo record would outrank the repo's.
+  for (const entry of listPerModelConfigs()) {
+    adoptCachedRepoConfig(entry.modelId, entry.ggufVariant);
+  }
+  const local = listPerModelConfigs().filter(
+    (entry) =>
+      !isMaterializedOllamaLink(entry.modelId) &&
+      !isNativeFileLabel(entry.modelId) &&
+      cachedRepoConfigId(entry.modelId, entry.ggufVariant) === null &&
+      !isDefaultConfig(entry.config),
+  );
+  if (local.length === 0) {
+    markRan();
+    return;
+  }
+
+  let existing: Awaited<ReturnType<typeof fetchModelOverrides>>;
+  try {
+    existing = await fetchModelOverrides();
+  } catch {
+    return;
+  }
+
+  const known = new Map<string, ApiModelOverride>();
+  for (const [storedKey, storedEntry] of Object.entries(existing)) {
+    known.set(normalizedOverrideKey(storedKey), storedEntry);
+  }
+
+  let failed = false;
+  for (const entry of local) {
+    const key = normalizedOverrideKey(
+      modelOverrideKey(entry.modelId, entry.ggufVariant),
+    );
+    const current = listPerModelConfigs().find(
+      (candidate) =>
+        normalizedOverrideKey(
+          modelOverrideKey(candidate.modelId, candidate.ggufVariant),
+        ) === key,
+    );
+    if (!current || isDefaultConfig(current.config)) {
+      continue;
+    }
+    const stored = known.get(key);
+    if (stored && absentFields(stored, current.config).length === 0) {
+      continue;
+    }
+    try {
+      await putModelOverride(
+        current.modelId,
+        current.ggufVariant,
+        current.config,
+        { fillAbsentFields: true },
+      );
+    } catch {
+      failed = true;
+    }
+  }
+  if (!failed) {
+    markRan();
+  }
+}

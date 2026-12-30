@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// Matches decode_b64_image in diffusion.py.
+export const MAX_UPLOAD_IMAGE_SIDE = 4096;
+// Matches init_image max_length.
+const MAX_UPLOAD_DATA_URL_LENGTH = 32 * 1024 * 1024;
+
+export function fitWithinMaxSide(
+  width: number,
+  height: number,
+  maxSide: number,
+): { width: number; height: number } | null {
+  const longest = Math.max(width, height);
+  if (!(width > 0 && height > 0 && longest > maxSide)) return null;
+  const scale = maxSide / longest;
+  return {
+    width: Math.min(maxSide, Math.max(1, Math.round(width * scale))),
+    height: Math.min(maxSide, Math.max(1, Math.round(height * scale))),
+  };
+}
+
+/** JPEG turns transparency black. */
+export function fitOutputType(dataUrl: string): "image/jpeg" | "image/png" {
+  return /^data:image\/(jpeg|jpg|pjpeg)[;,]/i.test(dataUrl) ? "image/jpeg" : "image/png";
+}
+
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Could not read the image"));
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read the image"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** `redraw` leaves out what a file says besides the picture: its prompt, or where a photo was taken. */
+export async function fitImageDataUrl(
+  dataUrl: string,
+  maxSide: number,
+  redraw: boolean | { width: number; height: number } = false,
+): Promise<string> {
+  let image: HTMLImageElement;
+  try {
+    image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = dataUrl;
+    });
+  } catch {
+    return dataUrl;
+  }
+  const { naturalWidth: width, naturalHeight: height } = image;
+  const target = typeof redraw === "object" ? redraw : { width, height };
+  const size = fitWithinMaxSide(target.width, target.height, maxSide) ?? (redraw ? target : null);
+  if (!size) return dataUrl;
+  const canvas = document.createElement("canvas");
+  canvas.width = size.width;
+  canvas.height = size.height;
+  const context = canvas.getContext("2d");
+  if (!context) return dataUrl;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(image, 0, 0, size.width, size.height);
+  const type = fitOutputType(dataUrl);
+  let fitted = canvas.toDataURL(type, 0.92);
+  if (type === "image/png" && fitted.length > MAX_UPLOAD_DATA_URL_LENGTH) {
+    fitted = canvas.toDataURL("image/webp", 0.92);
+  }
+  return fitted.startsWith("data:image/") ? fitted : dataUrl;
+}

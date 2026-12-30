@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import type { LocalModelInfo } from "@/features/hub";
+import type { LoraModelOption } from "@/features/model-picker";
+import { isDiffusionTask } from "@/features/model-picker/components/model-selector/model-capabilities";
+
+/** Same set as PICKER_LOCAL_SOURCES. */
+const CHAT_LOCAL_SOURCES: ReadonlySet<LocalModelInfo["source"]> = new Set([
+  "lmstudio",
+  "omlx",
+  "models_dir",
+  "ollama",
+  "hermes",
+  "custom",
+]);
+
+function baseModelLabel(source: LocalModelInfo["source"]): string {
+  switch (source) {
+    case "lmstudio":
+      return "LM Studio";
+    case "omlx":
+      return "oMLX";
+    case "ollama":
+      return "Ollama";
+    case "hermes":
+      return "Hermes";
+    case "custom":
+      return "Custom Folders";
+    default:
+      return "Local models";
+  }
+}
+
+export function chatLocalModelOptions(
+  rows: readonly LocalModelInfo[],
+): LoraModelOption[] {
+  const options: LoraModelOption[] = [];
+  const seen = new Set<string>();
+  for (const model of rows) {
+    if (
+      model.partial ||
+      !CHAT_LOCAL_SOURCES.has(model.source) ||
+      seen.has(model.id) ||
+      isDiffusionTask(model.task)
+    ) {
+      continue;
+    }
+    seen.add(model.id);
+    // An Ollama tag is one GGUF file unless MLX format.
+    const isDirectGguf =
+      (model.source === "ollama" && model.model_format !== "safetensors") ||
+      model.path.toLowerCase().endsWith(".gguf");
+    options.push({
+      id: model.id,
+      name: model.display_name,
+      baseModel: baseModelLabel(model.source),
+      updatedAt: model.updated_at ?? undefined,
+      source: "local" as const,
+      isGguf: isDirectGguf || model.model_format === "gguf" ? true : undefined,
+      ...(model.is_strata_ple && { isStrataPle: true }),
+      isDirectGguf: isDirectGguf ? true : undefined,
+      localSource: model.source,
+      audioType: model.audio_type ?? undefined,
+    });
+  }
+  return options;
+}

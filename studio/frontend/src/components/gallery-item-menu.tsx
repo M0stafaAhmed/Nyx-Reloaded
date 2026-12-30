@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  Download01Icon,
+  MoreHorizontalIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useT } from "@/i18n";
+import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { cn } from "@/lib/utils";
+import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
+
+/** A tile is itself a <button>, so the menu must be its SIBLING, never a child. */
+export type GalleryItemMenuVariant = "toolbar" | "overlay" | "row";
+
+export function GalleryItemMenu({
+  archived,
+  favorite,
+  onToggleFavorite,
+  onToggleArchive,
+  onDelete,
+  deleteLabel = "Delete",
+  onDownload,
+  onAddToProject,
+  leadingItems,
+  variant = "toolbar",
+  noun,
+  active = true,
+  open: openProp,
+  onOpenChange,
+  tabIndex,
+  className,
+}: {
+  archived?: boolean;
+  favorite?: boolean;
+  onToggleFavorite?: () => void;
+  onToggleArchive?: () => void;
+  onDelete: () => void;
+  deleteLabel?: string;
+  onDownload?: () => void;
+  onAddToProject?: (projectId: string) => Promise<{ already: boolean }>;
+  leadingItems?: ReactNode;
+  variant?: GalleryItemMenuVariant;
+  noun: MediaNoun;
+  /** False while off-tab; forces the portalled menu shut. */
+  active?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  tabIndex?: number;
+  className?: string;
+}) {
+  // Controlled: the menu portals to body, so the inert page wrapper cannot contain it.
+  const t = useT();
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = openProp ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next);
+    onOpenChange?.(next);
+  };
+  const project = useProjectSubmenu({ noun, onAddToProject });
+  const closeProject = project.close;
+  useEffect(() => {
+    if (!active) {
+      setOwnOpen(false);
+      closeProject();
+    }
+  }, [active, closeProject]);
+
+  const overlay = variant === "overlay";
+  const byKeyboard = useRef(false);
+  const row = variant === "row";
+  const menu = (
+    <DropdownMenu open={active && open} onOpenChange={(o) => setOpen(active && o)}>
+      <DropdownMenuTrigger asChild={true}>
+        <Button
+          size={overlay || row ? "icon-xs" : "icon-sm"}
+          variant="ghost"
+          tabIndex={tabIndex}
+          title="More"
+          aria-label={`More actions for this ${noun}`}
+          onKeyDown={() => {
+            byKeyboard.current = true;
+          }}
+          onPointerDown={() => {
+            byKeyboard.current = false;
+          }}
+          className={cn(
+            // No border: focus returning on close would draw one.
+            "rounded-full border-0 focus-visible:bg-muted dark:focus-visible:bg-muted/50",
+            overlay &&
+              "bg-background/80 text-foreground shadow-sm backdrop-blur pointer-coarse:size-8 hover:bg-background focus-visible:bg-background aria-expanded:bg-background dark:focus-visible:bg-background",
+            row && "text-muted-foreground hover:text-foreground",
+            className,
+          )}
+        >
+          <HugeiconsIcon
+            icon={MoreHorizontalIcon}
+            className={overlay || row ? "size-3.5" : "size-4"}
+          />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        // Pointer-opened: returning focus would ring the tile and keep its icons in view.
+        onCloseAutoFocus={(event) => {
+          const typing = document.activeElement instanceof HTMLInputElement;
+          if (typing || (overlay && !byKeyboard.current)) event.preventDefault();
+          byKeyboard.current = false;
+        }}
+        className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu menu-flat-destructive w-56"
+      >
+        {leadingItems ? (
+          <>
+            {leadingItems}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
+        {onToggleFavorite && (
+          <DropdownMenuItem onClick={onToggleFavorite}>
+            <HugeiconsIcon
+              icon={StarPointedIcon}
+              strokeWidth={1.75}
+              className={cn("size-icon", favorite && "[&_path]:fill-current")}
+            />
+            {t(favorite ? "library.menu.removeFromFavorites" : "library.menu.addToFavorites")}
+          </DropdownMenuItem>
+        )}
+        {onDownload ? (
+          <DropdownMenuItem onClick={onDownload}>
+            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-icon" />
+            Download
+          </DropdownMenuItem>
+        ) : null}
+        {project.submenu}
+        {onToggleArchive && (
+          <DropdownMenuItem onClick={onToggleArchive}>
+            <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
+            {archived ? "Restore from archive" : "Archive"}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onClick={onDelete}>
+          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
+          {deleteLabel}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const newProjectDialog = project.dialog;
+
+  if (!overlay && !row) {
+    return (
+      <>
+        {menu}
+        {newProjectDialog}
+      </>
+    );
+  }
+  return (
+    <span
+      className={cn(
+        "inline-flex",
+        active && open
+          ? "opacity-100"
+          : "opacity-0 group-hover:opacity-100 has-[button:focus-visible]:opacity-100 pointer-coarse:opacity-100",
+      )}
+    >
+      {menu}
+      {newProjectDialog}
+    </span>
+  );
+}
