@@ -43,6 +43,10 @@ def encoder(source, stamp):
 _encoder_lock = threading.Lock()
 
 
+class TooLong(Blocked):
+    pass
+
+
 def check_length(checkpoint, state, questions):
     folder = Path(checkpoint.source)
     config = folder/"config.json"
@@ -54,9 +58,14 @@ def check_length(checkpoint, state, questions):
     limit = int(cfg["max_position_embeddings"]) - int(cfg.get("pad_token_id",1)) - 1
     with _encoder_lock:
         encode, tokenizer = encoder(str(folder),config.stat().st_mtime_ns)
-        item = encode(tokenizer, {"state":state,"questions":questions}, max_length=limit+1)
+        try:
+            item = encode(tokenizer, {"state":state,"questions":questions}, max_length=limit+1)
+        except ValueError as exc:
+            if "schema requires" in str(exc):
+                raise TooLong("question exceeds encoder capacity") from exc
+            raise
         if len(item.input_ids)>limit:
-            raise Blocked("encoder length exceeded")
+            raise TooLong("encoder length exceeded")
 
 
 def prompt_text(messages):
@@ -137,19 +146,58 @@ async def bind(backend, messages, request, cancel, thinking):
             return None
         loop = asyncio.get_running_loop()
 
+        stage = "route"
+        key = "route"
+        titles = {m.id:m.title for m in methods}
+
         async def decide(state,questions):
-            if stop.is_set() or cancel.is_set():
-                raise asyncio.CancelledError
-            return await api._decide(checkpoint,state,
-                {k:api.QuestionIn.model_validate(v) for k,v in questions.items()})
+            nonlocal stage
+            stage = "question validation"
+            parsed = {k:api.QuestionIn.model_validate(v) for k,v in questions.items()}
+            stage = "Decision API"
+            deadline = loop.time() + 150
+            while True:
+                if stop.is_set() or cancel.is_set():
+                    raise asyncio.CancelledError
+                try:
+                    return await api._decide(checkpoint,state,parsed)
+                except Exception as exc:
+                    detail = getattr(exc,"detail",None)
+                    kind = detail.get("error_type") if isinstance(detail,dict) else None
+                    if (getattr(exc,"status_code",None),kind) not in (
+                        (503,"model_loading"),(529,"overloaded")
+                    ):
+                        raise
+                    delay = max(1,int((getattr(exc,"headers",None) or {}).get("Retry-After",2)))
+                    if loop.time()+delay >= deadline:
+                        raise
+                    print(f"NYX | {checkpoint.name} | {kind} | retry in {delay}s",flush=True)
+                    await asyncio.sleep(delay)
 
         def ask(path, body):
+            nonlocal stage, key
+            key, = body["questions"]
+            stage = "encoder"
             if cancel.is_set() or stop.is_set():
                 raise Blocked("cancelled")
-            check_length(checkpoint,body["state"],body["questions"])
+            try:
+                check_length(checkpoint,body["state"],body["questions"])
+            except TooLong:
+                if key not in titles:
+                    raise
+                # Keep the entire request and the same candidate. Only compact its description.
+                body["questions"] = {key:dict(type="noul",instructions=f"Is {titles[key]} needed for this request?")}
+                check_length(checkpoint,body["state"],body["questions"])
+                print(f"NYX | {key} | using title to fit encoder",flush=True)
             future = asyncio.run_coroutine_threadsafe(decide(body["state"],body["questions"]),loop)
             try:
-                return future.result(timeout=180)
+                result = future.result(timeout=180)
+                stage = "response"
+                if key == "route":
+                    route = result.get("answers",{}).get(key,{}).get("choice")
+                    if route in ("direct","selected","uncertain","incomplete"):
+                        print(f"NYX | {checkpoint.name} | route={route}",flush=True)
+                return result
             finally:
                 if not future.done():
                     future.cancel()
@@ -180,7 +228,25 @@ async def bind(backend, messages, request, cancel, thinking):
             return dispatch(copy(turn),engine,payload,event)
         return apply
     except Halt as exc:
-        warn(exc.status+" / "+exc.reason)
+        reason = exc.status+" / "+exc.reason
+        cause = exc.__context__
+        if cause is not None and exc.reason in ("service_error","timeout"):
+            reason += f" | {checkpoint.name} | {key} | {stage} | {type(cause).__name__}"
+            detail = getattr(cause,"detail",None)
+            if isinstance(detail,dict):
+                reason += f" | HTTP {getattr(cause,'status_code','?')} {detail.get('error_type')}"
+            if isinstance(cause,Blocked):
+                reason += " | "+str(cause)
+            elif "device-side assert" in str(cause):
+                reason += " | CUDA device-side assert"
+            elif "out of memory" in str(cause).lower():
+                reason += " | out of memory"
+            elif cause.__traceback__:
+                tb = cause.__traceback__
+                while tb.tb_next:
+                    tb = tb.tb_next
+                reason += f" | {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"
+        warn(reason)
     except Exception as exc:
         warn(type(exc).__name__)
     finally:
