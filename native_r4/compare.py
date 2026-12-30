@@ -60,7 +60,9 @@ def collect(raw, outputs, catalog):
         name = f"V{v}-{stamp}"
         check(name not in used, "ambiguous run " + name)
         used.add(name)
-        print(name, "dataset", n, "mode", receipt.get("mode", "legacy"), flush=True)
+        print(name, "dataset", n, "| train decisions:", receipt["train"],
+              "| dev decisions:", receipt["dev"],
+              "| question format:", receipt.get("mode") or "not recorded", flush=True)
         if v >= 7:
             candidates.append((v, stamp, name, path.parent, receipt))
         for i, (row, m) in enumerate(zip(rows, members)):
