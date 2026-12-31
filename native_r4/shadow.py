@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import re
+from statistics import quantiles
 import subprocess
 import tempfile
 import zipfile
@@ -27,6 +28,35 @@ ROUTE = dict(type="choice", instructions="How should NYX handle this request?", 
 def ensure(ok, reason):
     if not ok:
         raise Blocked(reason)
+
+
+def method_question(scope):
+    # Keep this identical to nyx_prepare.materialize(..., mode="description").
+    return {"type":"noul","instructions":"Is this method necessary for the request?\n"+scope}
+
+
+def supported_scores(scores, multiple):
+    """Filter a broad or repeated vote using this window's evidence, not catalog order."""
+    positive = {k:p for k,p in scores.items() if p > 0.5}
+    if not positive or len(scores) < 4:
+        return positive
+    if not multiple and len(positive) * 4 < len(scores):
+        return positive
+    # A high common score is not evidence that every file is useful.
+    # Require a high outlier on the log-odds scale and at least half of
+    # the strongest odds. Never break a uniform vote by taking the first IDs.
+    def log_odds(p):
+        # Clef returns four decimals. Bound the two rounded endpoints.
+        p = min(1 - 0.00005, max(0.00005, p))
+        return math.log(p / (1-p))
+    values = [log_odds(p) for p in scores.values()]
+    q1, _, q3 = quantiles(values, n=4, method="inclusive")
+    fence = q3 + 1.5 * (q3 - q1)
+    # Repeated scans give weak votes multiple chances to enter the union.
+    # Require the same factor of two above neutral odds on multi-part input.
+    margin = math.log(2)
+    minimum = max(max(values) - margin, margin if multiple else 0)
+    return {k:p for k,p in positive.items() if log_odds(p) > fence and log_odds(p) >= minimum}
 
 
 def inventory(repo, root, descriptions):
@@ -61,7 +91,7 @@ class Selector:
         self.plan = plan
         policy = [model,fingerprint,REV,catalog_hash(methods),ROUTE,0.5]
         if plan is not None:
-            policy.append("windowed-routing-v1")
+            policy.append("windowed-descriptions-v2")
         self.bundle_sha256 = digest(prep.canonical(policy))
         self.error = None
 
@@ -85,7 +115,7 @@ class Selector:
         ensure(not req.history and not req.attachments, "single text turn only")
         reasons = {"direct":"no_specialist_needed","selected":"sufficient",
                    "uncertain":"ambiguous","incomplete":"no_match"}
-        windows, full = self.plan(req.prompt) if self.plan else ((req.prompt,), True)
+        windows, states = self.plan(req.prompt) if self.plan else ((req.prompt,), (req.prompt,))
         # Scope decisions to this turn. Repeated windows need one classification.
         routes = {}
         for state in dict.fromkeys(windows):
@@ -98,19 +128,43 @@ class Selector:
                      if status in routes.values())
         ids, steps = [], len(routes)
         if route == "selected":
-            states = (req.prompt,) if full else tuple(s for s, r in routes.items() if r == "selected")
-            for m in req.methods:
-                q = {"type":"noul","instructions":"Is this method necessary for the request?\n"+m.scope}
-                for state in states:
-                    prob = self.ask(state,m.id,q).get("noul")
+            # The route decides whether to consult specialists for the turn.
+            # Method windows have a separate budget and cover the whole text,
+            # including instructions in a fragment that was uncertain on its own.
+            ensure(states, "empty method plan")
+            best = {}
+            had_positive = False
+            unique = dict.fromkeys(states)
+            for index, state in enumerate(unique, 1):
+                scores = {}
+                for m in req.methods:
+                    prob = self.ask(state,m.id,method_question(m.scope)).get("noul")
                     steps += 1
                     ensure(type(prob) in (float,int) and math.isfinite(prob) and 0<=prob<=1,
                            "invalid method probability")
-                    if prob > 0.5:
-                        ids.append(m.id)
-                        break
+                    scores[m.id] = prob
+                if self.plan and scores:
+                    retained = supported_scores(scores, len(unique)>1)
+                    positive = sum(p > 0.5 for p in scores.values())
+                    had_positive |= positive > 0
+                    print(f"NYX | method window={index}/{len(unique)} | "
+                          f"score range={min(scores.values()):.4f}..{max(scores.values()):.4f} | "
+                          f"positive={positive}/{len(scores)} | "
+                          f"retained={len(retained)}", flush=True)
+                else:
+                    retained = {k:p for k,p in scores.items() if p > 0.5}
+                for key, value in retained.items():
+                    best[key] = max(best.get(key, 0), value)
+            ids = [m.id for m in req.methods if m.id in best]
+            if self.plan:
+                ids.sort(key=best.get, reverse=True)
             if not ids:
-                route = "incomplete"
+                if had_positive:
+                    print("NYX | no distinct method evidence | skipping injection", flush=True)
+                    route = "uncertain"
+                    reasons[route] = "low_confidence"
+                else:
+                    route = "incomplete"
         return json.dumps(dict(schema="nyx.decision/1",turn_id=req.turn_id,
             catalog_sha256=req.catalog_sha256,bundle_sha256=req.bundle_sha256,
             status=route,stop_reason=reasons[route],method_ids=ids,steps=steps,

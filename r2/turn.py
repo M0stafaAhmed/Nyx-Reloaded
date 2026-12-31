@@ -8,6 +8,10 @@ from .decision import Blocked, Decision, Halt, resolve
 import re
 
 
+class ContextOverflow(Blocked):
+    """The verified render exceeded the available context."""
+
+
 def digest(data):
     return sha256(data).hexdigest()
 
@@ -70,7 +74,7 @@ class Turn:
             raise Blocked("rendered token count unavailable")
         deficit = count + generation + tools - context
         if deficit > 0:
-            raise Blocked(f"context short by {deficit} tokens")
+            raise ContextOverflow(f"context short by {deficit} tokens")
         return payload
 
 

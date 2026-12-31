@@ -6,15 +6,17 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
 from copy import copy
+from dataclasses import replace
 
-from native_r4.shadow import HERE, ROUTE, Selector, inventory, prep
+from native_r4.shadow import HERE, ROUTE, Selector, inventory, method_question, prep
 from r2.studio import StudioTurn
 from r2.decision import Blocked, Halt
-from r2.turn import digest
+from r2.turn import ContextOverflow, digest
 
 log = logging.getLogger("nyx.chat")
 
@@ -76,8 +78,25 @@ def check_length(checkpoint, state, questions):
             raise TooLong("encoder length exceeded")
 
 
-def title_question(key, title):
-    return {key:dict(type="noul", instructions=f"Is {title} needed for this request?")}
+def compact_question(checkpoint, state, method):
+    """Keep the training wrapper and a verified description, even on overflow."""
+    sentences = re.split(r"(?<=[.?!])\s+", method.scope)
+    # A longer scope may contain only one sentence. Fall back to a word
+    # boundary inside it, never to the title or to a rewritten question.
+    words = sentences[0].split()
+    candidates = (" ".join(sentences[:n]) for n in range(len(sentences)-1, 0, -1))
+    prefixes = (" ".join(words[:n]) for n in range(len(words)-1, 0, -1))
+    for choices in (candidates, prefixes):
+        for scope in choices:
+            if not scope.startswith(method.title + ": "):
+                break
+            questions = {method.id: method_question(scope)}
+            try:
+                check_length(checkpoint, state, questions)
+                return questions
+            except TooLong:
+                continue
+    raise TooLong("no encoder room for method description")
 
 
 def _window_spans(text, capacity, count):
@@ -119,7 +138,7 @@ def route_plan(checkpoint, prompt, titles, cancelled):
     """Keep the trained route schema and fit only the decision copy to this checkpoint."""
     settings = _encoder_config(checkpoint)
     if settings is None:
-        return (prompt,), True
+        return (prompt,), (prompt,)
     limit, source, stamp = settings
     with _encoder_lock:
         encode, tokenizer = encoder(source, stamp)
@@ -142,17 +161,41 @@ def route_plan(checkpoint, prompt, titles, cancelled):
 
     route_room = capacity({"route": ROUTE})
     size = count(prompt)
-    if size <= route_room:
-        return (prompt,), True
-    title_room = min((capacity(title_question(k, v)) for k, v in titles.items()), default=route_room)
-    room = min(route_room, title_room)
-    if room < 1:
+    # Split the space left after the longest title and the real schema
+    # between request text and method evidence. A title is only a sizing
+    # probe, never a question sent to the classifier.
+    method_room = min((capacity({k: method_question(v)}) for k, v in titles.items()),
+                      default=route_room) // 2
+    if min(route_room, method_room) < 1:
         raise TooLong("no encoder capacity after schema")
-    parts = tuple(prompt[a:b] for a, b in _window_spans(prompt, room, count))
-    # Slight route overflow often still fits one complete request per method.
-    full = size <= title_room
-    print(f"NYX | route windows={len(parts)} | encoder limit={limit} | state budget={room} | full method state={full}", flush=True)
-    return parts, full
+    def parts(text, room):
+        if count(text) <= room:
+            return (text,)
+        return tuple(text[a:b] for a, b in _window_spans(text, room, count))
+    routes = parts(prompt, route_room)
+    # Keep short turns together. For a long request, separate its paragraphs
+    # so a requirement near the end can be judged in its own context.
+    def paragraphs():
+        if size <= method_room:
+            yield prompt
+            return
+        # Coalesce adjacent tiny list items instead of scanning the catalog
+        # for each line. Use original string offsets, including CRLF.
+        start = 0
+        for separator in re.finditer(r"(?:\r?\n[ \t]*){2,}", prompt):
+            block = prompt[start:separator.start()]
+            if block.strip() and count(block) < method_room // 8:
+                continue
+            if block.strip():
+                yield block
+            start = separator.end()
+        if prompt[start:].strip():
+            yield prompt[start:]
+    methods = tuple(part for block in paragraphs() for part in parts(block, method_room))
+    if len(routes) > 1 or len(methods) > 1:
+        print(f"NYX | route windows={len(routes)} | method windows={len(methods)} "
+              f"| encoder limit={limit} | method state budget={method_room}", flush=True)
+    return routes, methods
 
 
 def prompt_text(messages):
@@ -167,6 +210,34 @@ def prompt_text(messages):
 
 def warn(reason):
     log.warning("NYX | unassisted | %s",reason)
+
+
+def prepare_fitting(turn, body, cancel):
+    """Keep complete references in score order, counting actual native renders."""
+    try:
+        return turn.prepare(native=body)
+    except ContextOverflow as overflow:
+        current = turn.turn
+        lo, hi = 1, len(current.files) - 1
+        fitted = None
+        while lo <= hi:
+            if cancel and cancel.is_set():
+                raise RuntimeError("NYX request cancelled")
+            count = (lo + hi) // 2
+            trial = copy(turn)
+            decision = replace(current.decision, ids=current.decision.ids[:count])
+            trial.turn = replace(current, decision=decision, selected=current.selected[:count],
+                                 files=current.files[:count])
+            try:
+                fitted = trial.prepare(native=body)
+                lo = count + 1
+            except ContextOverflow:
+                hi = count - 1
+        if fitted is None:
+            raise overflow
+        print(f"NYX | context fit | complete methods={hi}/{len(current.files)} "
+              f"| included={','.join(current.decision.ids[:hi])}", flush=True)
+        return fitted
 
 
 def dispatch(turn, backend, payload, cancel):
@@ -190,7 +261,7 @@ def dispatch(turn, backend, payload, cancel):
         original = payload.get("max_tokens")
         budget = original if type(original) is int and 0 < original < turn._context else 1
         body = dict(payload, max_tokens=budget)
-        prepared = turn.prepare(native=body)
+        prepared = prepare_fitting(turn, body, cancel)
         proposed = json.loads(prepared.wire)
         result = dict(payload, messages=proposed["messages"],
                       continue_final_message=True, add_generation_prompt=False)
@@ -235,8 +306,8 @@ async def bind(backend, messages, request, cancel, thinking):
 
         stage = "route"
         key = "route"
-        titles = {m.id:m.title for m in methods}
-        title_calls = 0
+        by_id = {m.id:m for m in methods}
+        compact_calls = 0
 
         async def decide(state,questions):
             nonlocal stage
@@ -263,7 +334,7 @@ async def bind(backend, messages, request, cancel, thinking):
                     await asyncio.sleep(delay)
 
         def ask(path, body):
-            nonlocal stage, key, title_calls
+            nonlocal stage, key, compact_calls
             key, = body["questions"]
             stage = "encoder"
             if cancel.is_set() or stop.is_set():
@@ -271,11 +342,10 @@ async def bind(backend, messages, request, cancel, thinking):
             try:
                 check_length(checkpoint,body["state"],body["questions"])
             except TooLong:
-                if key not in titles:
+                if key not in by_id:
                     raise
-                body["questions"] = title_question(key, titles[key])
-                check_length(checkpoint,body["state"],body["questions"])
-                title_calls += 1
+                body["questions"] = compact_question(checkpoint,body["state"],by_id[key])
+                compact_calls += 1
             future = asyncio.run_coroutine_threadsafe(decide(body["state"],body["questions"]),loop)
             try:
                 result = future.result(timeout=180)
@@ -293,7 +363,8 @@ async def bind(backend, messages, request, cancel, thinking):
             def plan(text):
                 nonlocal stage
                 stage = "encoder"
-                return route_plan(checkpoint, text, titles, lambda: cancel.is_set() or stop.is_set())
+                return route_plan(checkpoint, text, {m.id:m.title for m in methods},
+                                  lambda: cancel.is_set() or stop.is_set())
             selector = Selector(ask,checkpoint.name,methods,digest(checkpoint.source.encode()), plan=plan)
             # Studio retains its complete native history. This copy supplies only the new text to the router.
             body = dict(model="Prometheus",messages=[dict(role="user",content=prompt)],max_tokens=1)
@@ -314,8 +385,8 @@ async def bind(backend, messages, request, cancel, thinking):
             # A disconnect can race with a failed worker between window calls.
             # Collect its exception without replacing the caller's cancellation.
             await asyncio.gather(task, return_exceptions=True)
-        if title_calls:
-            print(f"NYX | title-only method checks={title_calls}", flush=True)
+        if compact_calls:
+            print(f"NYX | shortened descriptions={compact_calls}", flush=True)
         print("NYX |",checkpoint.name,"|",turn.turn.decision.status,"|",",".join(turn.turn.decision.ids),flush=True)
         if not turn.turn.files:
             return None

@@ -21,7 +21,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.cp=NS(name="clef-ft:one",source=self.cache.name,layout="clef")
         raw=b"trusted procedure"
         Path(self.cache.name,"m.md").write_bytes(raw)
-        self.method=method=Method("M","D","S","title","m.md",digest(raw),"scope")
+        self.method=method=Method("M","D","S","title","m.md",digest(raw),"title: trusted scope. More details.")
         self.engine=NS(context_length=1000,_llama_post_json=self.render)
         self.event=Event()
         self.calls=[]
@@ -114,7 +114,8 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         with patch.object(chat,"check_length",side_effect=[None,chat.TooLong(),None]) as check:
             self.assertIsNotNone(await self.bind())
             self.assertEqual(check.call_args.args[1],"request")
-            self.assertEqual(check.call_args.args[2]["M"]["instructions"],"Is title needed for this request?")
+            self.assertEqual(check.call_args.args[2]["M"]["instructions"],
+                             "Is this method necessary for the request?\ntitle: trusted scope.")
 
     def small_encoder(self):
         # 32 usable positions. The route leaves 20 and a title leaves 24.
@@ -126,8 +127,9 @@ class Chat(unittest.IsolatedAsyncioTestCase):
 
         def encode(tok, record, max_length):
             key, = record["questions"]
+            instructions = record["questions"][key]["instructions"]
             fixed = 12 if key == "route" else (
-                8 if record["questions"][key]["instructions"].startswith("Is title") else 22)
+                8 if instructions.endswith("\ntitle") else 22 if "More details." in instructions else 16)
             size = fixed + len(tok(record["state"]).input_ids)
             return NS(input_ids=range(min(max_length, size)))
         return patch.object(chat, "encoder", return_value=(encode, tokenizer))
@@ -142,7 +144,10 @@ class Chat(unittest.IsolatedAsyncioTestCase):
                 routes = [s for _, k, s in self.calls if k == "route"]
                 self.assertEqual(len(routes), 1 if n == 20 else 2)
                 self.assertTrue(all(len(s) <= 20 for s in routes))
-                self.assertEqual([s for _, k, s in self.calls if k == "M"], [text])
+                method_states = [s for _, k, s in self.calls if k == "M"]
+                self.assertEqual(len(method_states),2)
+                self.assertTrue(all(len(s)<=12 for s in method_states))
+                self.assertTrue(text.startswith(method_states[0]) and text.endswith(method_states[-1]))
 
     async def test_tail_only_request_preserves_native_history_and_full_input(self):
         text = "أول الرسالة\n" + "0123456789" * 6 + " compute END"
@@ -154,7 +159,10 @@ class Chat(unittest.IsolatedAsyncioTestCase):
 
         async def late(cp, state, questions):
             self.route = "selected" if "END" in state else "direct"
-            return await decide(cp,state,questions)
+            result = await decide(cp,state,questions)
+            if "M" in questions:
+                result["answers"]["M"]["noul"] = .8 if "END" in state else .1
+            return result
 
         def render(path, body):
             if path == "/tokenize":
@@ -169,7 +177,7 @@ class Chat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["messages"][:-1],original["messages"])
         self.assertEqual(result["messages"][-1]["reasoning_content"],"trusted procedure")
         self.assertTrue(all(state in text and len(state)<=20 for _,_,state in self.calls))
-        self.assertEqual(len([1 for _,k,_ in self.calls if k=="M"]),1)
+        self.assertGreater(len([1 for _,k,_ in self.calls if k=="M"]),1)
         self.assertIn("END",self.calls[-1][2])
 
     async def test_window_error_does_not_inject_a_partial_result(self):
@@ -211,6 +219,80 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(covered,len(text))
         with self.assertRaises(chat.TooLong):
             list(chat._window_spans("🦋", 1, count))
+
+    async def test_method_windows_preserve_scope_and_train_format(self):
+        self.body["messages"][0]["content"] = "first task\r\n\r\nnext task\n\nfinal goal"
+        api = sys.modules["routes"].systemone
+        decide = api._decide
+        seen = []
+        async def inspect(cp,state,questions):
+            if "M" in questions:
+                seen.append((state,questions["M"]["instructions"]))
+            return await decide(cp,state,questions)
+        with self.small_encoder(), patch.object(api,"_decide",inspect):
+            self.assertIsNotNone(await self.bind())
+        self.assertEqual([s for s,_ in seen],["first task","next task","final goal"])
+        self.assertTrue(all(q.startswith("Is this method necessary for the request?\ntitle: trusted scope.")
+                            for _,q in seen))
+
+    async def test_context_pressure_keeps_complete_highest_scoring_files(self):
+        from dataclasses import replace
+        methods = []
+        values = {"A":.67, "B":.94, "C":.83}
+        for key in values:
+            raw = ("reference-"+key).encode()
+            Path(self.cache.name,key).write_bytes(raw)
+            methods.append(replace(self.method,id=key,path=key,sha256=digest(raw)))
+        api = sys.modules["routes"].systemone
+        decide = api._decide
+        async def ranked(cp,state,questions):
+            result = await decide(cp,state,questions)
+            key, = questions
+            if key in values:
+                result["answers"][key]["noul"] = values[key]
+            return result
+        with patch.object(chat,"catalog_files",return_value=(self.cache,tuple(methods))), \
+                patch.object(api,"_decide",ranked):
+            apply = await self.bind()
+        original = deepcopy(self.body)
+        def render(path,body):
+            if path=="/tokenize":
+                return dict(tokens=[0]*(body["content"].count("reference-")*30))
+            return self.render(path,body)
+        self.engine._llama_post_json = render
+        for context, count in ((120,2),(90,1),(150,3),(120,2)):
+            self.engine.context_length = context
+            result = apply(self.engine,self.body,self.event)
+            self.assertEqual(result["messages"][-1]["reasoning_content"],
+                             "\n\n".join("reference-"+k for k in "BCA"[:count]))
+            self.assertEqual(result["max_tokens"],60)
+            self.assertEqual(result["messages"][:-1],original["messages"])
+            self.assertEqual(self.body,original)
+        self.engine.context_length = 89
+        with self.assertLogs("nyx.chat",level="WARNING") as logs:
+            self.assertIs(apply(self.engine,self.body,self.event),self.body)
+        self.assertIn("context short",logs.output[0])
+
+    async def test_211_tied_votes_cannot_load_catalog_or_log_user_text(self):
+        from dataclasses import replace
+        methods = tuple(replace(self.method,id=f"M{i}",path=f"{i}.md") for i in range(211))
+        self.body["messages"][0]["content"] = "private input"
+        with patch.object(chat,"catalog_files",return_value=(self.cache,methods)), \
+                patch("r2.turn.read_method") as read, self.assertLogs("nyx.chat") as logs:
+            self.assertIsNone(await self.bind())
+        self.assertEqual(len(self.calls),212)
+        read.assert_not_called()
+        self.assertIn("uncertain / low_confidence",logs.output[0])
+        self.assertNotIn("private input",str(logs.output))
+
+    def test_compaction_cannot_replace_description_with_bare_title(self):
+        with patch.object(chat,"check_length",side_effect=chat.TooLong()) as probe:
+            with self.assertRaises(chat.TooLong):
+                chat.compact_question(self.cp,"request",self.method)
+        self.assertTrue(probe.call_args_list)
+        for call in probe.call_args_list:
+            self.assertTrue(call.args[2]["M"]["instructions"].split("title: ")[-1].strip())
+            self.assertIn("title: ",call.args[2]["M"]["instructions"])
 
     async def test_error_origin(self):
         err=Exception("private state")
