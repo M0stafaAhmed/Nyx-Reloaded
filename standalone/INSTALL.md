@@ -2,7 +2,7 @@
 
 This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and driver, Vulkan support, Windows PowerShell 5.1 and enough free space for the build, downloads and a second copy of the selected models. Internet is required for the first build. No preinstalled Git, Python, Node, uv or stock Studio is required. This installer does not install device drivers or change the system PATH.
 
-For an automatic restore on a fresh PC, see the [private GitHub transfer guide](GITHUB-TRANSFER.md).
+For an automatic restore on a fresh PC, see the [GitHub transfer guide](GITHUB-TRANSFER.md).
 
 ## Optional local install
 

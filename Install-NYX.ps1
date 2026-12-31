@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([int]$Port, [switch]$NoStart, [switch]$FromGitHub, [string]$Tag = 'latest')
+param([int]$Port, [switch]$NoStart, [switch]$FromGitHub, [switch]$PrivateBackup, [string]$Tag = 'latest')
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'NYX requires 64-bit Windows on x64.'
@@ -12,15 +12,20 @@ if (Test-Path -LiteralPath '.nyx') {
     }
 }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$env:NYX_CUDA_BUILD = Get-NyxCudaBuild -Detect:$FromGitHub
+$env:NYX_CUDA_BUILD = Get-NyxCudaBuild -Detect
 foreach ($name in @('uv','git','node')) { Install-NyxTool $name }
 Enable-NyxTools
 $python = Initialize-NyxPython
 $setup = @('-I','-B','standalone/install.py')
 if ($PSBoundParameters.ContainsKey('Port')) { $setup += @('--port', "$Port") }
-if ($FromGitHub) {
-    Install-NyxTool 'gh'
-    $env:PATH = (Split-Path (Get-NyxToolPath 'gh')) + ';' + $env:PATH
+if ($FromGitHub -or $PrivateBackup) {
+    if ($PrivateBackup) {
+        Install-NyxTool 'gh'
+        $env:PATH = (Split-Path (Get-NyxToolPath 'gh')) + ';' + $env:PATH
+    } else {
+        Write-Host 'NYX | Public download: full backup including any shared chats and settings. No GitHub sign-in.'
+        $setup += '--public-data'
+    }
     $setup += @('--github-release', $Tag)
 }
 & $python @setup

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from standalone import install, launch, private_pack
+from standalone import github_restore, install, launch, private_pack
 
 
 class Setup(unittest.TestCase):
@@ -111,6 +111,21 @@ class Setup(unittest.TestCase):
         self.assertEqual(Path(env["STUDIO_HOME"]), self.data / "data/nyx")
         with self.assertRaises(ValueError):
             launch.environment(library, data_root=self.data, checkpoint="../escape")
+
+    def test_public_library_direct_fetch_without_cli(self):
+        def fake_run(cmd, **kwargs):
+            if "init" in cmd:
+                Path(cmd[-1]).mkdir()
+            return subprocess.CompletedProcess(cmd, 0)
+        with patch.object(install, "library_at"), patch.object(subprocess, "run", side_effect=fake_run) as run:
+            github_restore.ensure_library(self.data, public=True)
+        fetch, = [call for call in run.call_args_list if "fetch" in call.args[0]]
+        cmd = fetch.args[0]
+        self.assertEqual(cmd[-2:], ["https://github.com/M0stafaAhmed/AI-Thinking.git", install.REV])
+        self.assertIn("credential.helper=", cmd)
+        self.assertNotIn("gh auth", " ".join(cmd))
+        self.assertEqual(fetch.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(fetch.kwargs["stdin"], subprocess.DEVNULL)
 
     def test_pins_and_identity(self):
         tools = json.loads((install.ROOT / "standalone/windows/tools.json").read_text())

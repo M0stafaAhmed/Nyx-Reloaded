@@ -4,7 +4,7 @@ The Windows installer and source updates follow `main`. The original worktrees a
 
 ## Move the trained Windows build to another PC
 
-Use `./Sync-NYX.ps1` on the original PC, then run `Restore-NYX.ps1` on the new PC. It selects the current `main` revision and newest compatible published backup, verifies the contents and remembers the selection for retries. Copy Prometheus.gguf manually. The [private GitHub transfer guide](standalone/GITHUB-TRANSFER.md) covers the data scope, account, verification and recovery. Chat history and portable settings are included by default. Keep private data out of this public repository.
+Run `Restore-NYX.ps1` on a fresh PC or `./Install-NYX.ps1 -FromGitHub -Port 8899` in the updated checkout. This downloads the complete public backup and the required AI-Thinking revision directly without GitHub sign-in. It includes any published chat history and settings. Copy Prometheus.gguf manually. See the [GitHub transfer guide](standalone/GITHUB-TRANSFER.md) for verification, recovery and the separate private mode. Personal uploads require a private destination.
 
 ## Install NYX on a new Windows PC
 

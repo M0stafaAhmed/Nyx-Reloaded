@@ -203,6 +203,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int)
     parser.add_argument("--github-release")
+    parser.add_argument("--public-data", action="store_true")
     args = parser.parse_args()
     direct(BASE)
     previous = json.loads(direct(CONFIG).read_bytes()) if CONFIG.exists() else {}
@@ -220,7 +221,7 @@ def main():
         if requested == "latest" and previous.get("backup_tag"):
             requested = previous["backup_tag"]
             print("NYX | Keeping installed backup", requested, "Use a fresh data root for a different snapshot.")
-        checkpoint = restore(root, requested, receipt=receipt)
+        checkpoint = restore(root, requested, receipt=receipt, public=args.public_data)
         previous = dict(previous, checkpoint=checkpoint, backup_tag=receipt["tag"])
     settings = setup_data(root, previous)
     if "backup_tag" in previous:

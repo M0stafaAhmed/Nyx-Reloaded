@@ -1,5 +1,7 @@
 """Private release integration tests with temporary files and an in-memory GitHub CLI."""
+import io
 import json
+from urllib.error import HTTPError
 from pathlib import Path
 import tempfile
 import unittest
@@ -106,6 +108,45 @@ class PrivateSync(unittest.TestCase):
         dest = self.root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
+
+    def test_public_full_restore_no_login_interruption_and_reuse(self):
+        profile = self.root / "profile.json"
+        profile.write_bytes(b"{}")
+        self.files[sync.profile_transfer.KEY] = profile
+        self.remote.interrupt = False
+        sync.upload(self.root, self.files, sync.describe(self.files, sync.B1K))
+        tag = self.remote.tag
+        calls = []
+        def download(request, timeout):
+            self.assertNotIn("Authorization", request.headers)
+            url = request.full_url
+            if url.startswith("https://api.github.com/"):
+                return io.BytesIO(json.dumps(self.remote.api(url.removeprefix("https://api.github.com/"))).encode())
+            self.assertTrue(url.startswith(f"https://github.com/{sync.REPO}/releases/download/{tag}/"))
+            name = url.rsplit("/", 1)[1]
+            calls.append(name)
+            if name == sync.part_name(1) and calls.count(name) == 1:
+                return io.BytesIO(self.remote.contents[name][:-1])
+            return io.BytesIO(self.remote.contents[name])
+        receipt = {}
+        with patch.multiple(sync, gh=None, connect=None, api=None), patch.object(restore, "urlopen", download):
+            with self.assertRaises(ValueError):
+                restore.restore(self.dest, receipt=receipt, public=True)
+            self.assertFalse((self.dest / sync.BASE / "model.safetensors").exists())
+            self.assertEqual(restore.restore(self.dest, receipt=receipt, public=True), sync.B1K)
+            self.assertEqual(receipt, {"profile":sync.digest(b"{}"), "tag":tag})
+            for name, source in self.files.items():
+                self.assertEqual((self.dest / name).read_bytes(), source.read_bytes())
+            self.assertEqual(calls.count(sync.part_name(0)), 1)
+            self.assertEqual(calls.count(sync.part_name(1)), 2)
+            self.assertEqual(calls.count(sync.MANIFEST), 1)
+            self.assertFalse((self.dest / PROMETHEUS).exists())
+
+    def test_public_failure_never_attempts_login(self):
+        error = HTTPError("https://api.github.com/", 404, "not public", {}, None)
+        with patch.multiple(sync, gh=None, connect=None, api=None), patch.object(restore, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(OSError, "No login attempted"):
+                restore.restore(self.dest, public=True)
 
     def test_stale_list_after_create_and_slow_readback(self):
         self.remote.interrupt = False

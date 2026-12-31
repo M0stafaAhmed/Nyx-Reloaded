@@ -1,30 +1,55 @@
-"""Restore a private release from a clean NYX source ZIP. No archive extraction."""
+"""Restore a verified release from a clean NYX source ZIP. No archive extraction."""
 from pathlib import Path
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from standalone import github_sync as sync, install, profile_transfer
 from standalone.github_sync import require
 
 
-def get_asset(tag, item, folder):
+def public_get(url):
+    # No GitHub CLI, API token, browser session or interactive auth fallback.
+    try:
+        return urlopen(Request(url, headers={"User-Agent": "NYX-Windows"}), timeout=120)
+    except HTTPError as exc:
+        raise OSError(f"Public NYX download failed (HTTP {exc.code}). Check GitHub access "
+                      "and repository visibility, then retry. No login attempted.") from exc
+
+
+def public_api(endpoint):
+    require(endpoint.startswith(sync.API + "/releases"), "Unexpected public API endpoint")
+    with public_get("https://api.github.com/" + endpoint) as response:
+        return json.load(response)
+
+
+def get_asset(tag, item, folder, *, public=False):
     name = item["name"]
     path = install.direct(folder / name)
     if not path.exists():
         with tempfile.TemporaryDirectory(dir=folder) as work:
-            sync.gh("release", "download", tag, "--repo", sync.REPO,
-                    "--pattern", name, "--dir", work, capture=False)
             new = install.direct(Path(work) / name)
+            if public:
+                url = f"https://github.com/{sync.REPO}/releases/download/{tag}/{name}"
+                with public_get(url) as response, new.open("xb") as out:
+                    while block := response.read(sync.BUFFER):
+                        require(out.tell() + len(block) <= item["size"], "Oversized asset: " + name)
+                        out.write(block)
+            else:
+                sync.gh("release", "download", tag, "--repo", sync.REPO,
+                        "--pattern", name, "--dir", work, capture=False)
             sync.check_asset(item, new.stat().st_size, install.sha(new).hex())
             new.rename(path)
     sync.check_asset(item, path.stat().st_size, install.sha(path).hex())
     return path
 
 
-def ensure_library(root):
+def ensure_library(root, *, public=False):
     target = install.direct(root / "library/AI/AI-Thinking")
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -32,11 +57,26 @@ def ensure_library(root):
             local = Path(temp) / "AI-Thinking"
             subprocess.run(["git", "init", "-q", "-b", "nyx-snapshot", str(local)], check=True)
             git = ["git", "-C", str(local), "-c", "core.longpaths=true"]
-            # GitHub CLI handles HTTPS login. No tokens in arguments or Git remotes.
-            subprocess.run([*git, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-                            "fetch", "--no-tags", "--depth=1",
-                            f"https://github.com/{sync.OWNER}/AI-Thinking.git", install.REV],
-                           env=dict(os.environ, GH_HOST="github.com", GIT_TERMINAL_PROMPT="0"), check=True)
+            env = dict(os.environ, GH_HOST="github.com", GIT_TERMINAL_PROMPT="0")
+            auth = ["-c", "credential.helper="]
+            if public:
+                # Do not invoke a workstation credential manager or inherit GitHub headers.
+                env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                           GIT_CONFIG_COUNT="0", GIT_ASKPASS="", GCM_INTERACTIVE="never")
+                env.pop("GIT_CONFIG_PARAMETERS", None)
+                env.pop("SSH_ASKPASS", None)
+                if os.name == "nt":
+                    auth.extend(["-c", "http.sslBackend=schannel"])
+                elif env.get("SSL_CERT_FILE"):
+                    env.setdefault("GIT_SSL_CAINFO", env["SSL_CERT_FILE"])
+            else:
+                auth.extend(["-c", "credential.helper=!gh auth git-credential"])
+            result = subprocess.run([*git, *auth, "fetch", "--no-tags", "--depth=1",
+                                     f"https://github.com/{sync.OWNER}/AI-Thinking.git", install.REV],
+                                    env=env, stdin=subprocess.DEVNULL)
+            if result.returncode:
+                hint = " Check public access to AI-Thinking. No GitHub login attempted." if public else ""
+                raise OSError("Could not fetch the required AI-Thinking revision." + hint)
             subprocess.run([*git, "checkout", "-q", "-B", "nyx-snapshot", install.REV], check=True)
             install.library_at(local)
             local.rename(target)
@@ -46,10 +86,11 @@ def ensure_library(root):
 TAG = re.compile(r"nyx-v2-[0-9a-f]{24}")
 
 
-def candidates(requested):
+def candidates(requested, *, public=False):
+    api = public_api if public else sync.api
     if requested != "latest":
         require(TAG.fullmatch(requested), "Invalid NYX release tag")
-        release = sync.api(sync.API + "/releases/tags/" + requested)
+        release = api(sync.API + "/releases/tags/" + requested)
         require(release["tag_name"] == requested, "Unexpected release returned for tag")
         return [release]
     # GitHub's latest badge can point to a different release or a different format.
@@ -57,7 +98,7 @@ def candidates(requested):
     page = 1
     while True:
         endpoint = sync.API + "/releases?per_page=100" + (f"&page={page}" if page > 1 else "")
-        batch = sync.api(endpoint)
+        batch = api(endpoint)
         releases.extend(r for r in batch if TAG.fullmatch(r["tag_name"])
                         and not r["draft"] and not r["prerelease"] and r["published_at"])
         if len(batch) < 100:
@@ -66,7 +107,7 @@ def candidates(requested):
     return sorted(releases, key=lambda r: (r["published_at"], r["id"]), reverse=True)
 
 
-def inspect_release(root, release):
+def inspect_release(root, release, *, public=False):
     tag = release["tag_name"]
     require(TAG.fullmatch(tag) and not release["draft"] and not release["prerelease"]
             and release["published_at"], "Expected a published NYX v2 backup")
@@ -79,7 +120,7 @@ def inspect_release(root, release):
     require(manifest["digest"][7:31] == tag[7:], "Manifest digest disagrees with tag")
     scratch = install.direct(root / (".restore-" + tag))
     scratch.mkdir(exist_ok=True)
-    raw = get_asset(tag, manifest, scratch).read_bytes()
+    raw = get_asset(tag, manifest, scratch, public=public).read_bytes()
     require(sync.tag_for(raw) == tag, "Manifest does not match its release")
     rows, selected = sync.validate(raw)
     total = sum(size for _, size, _ in rows)
@@ -91,10 +132,10 @@ def inspect_release(root, release):
     return tag, remote, scratch, rows, selected, total, count
 
 
-def select_backup(root, requested):
-    for release in candidates(requested):
+def select_backup(root, requested, *, public=False):
+    for release in candidates(requested, public=public):
         try:
-            return inspect_release(root, release)
+            return inspect_release(root, release, public=public)
         except (ValueError, TypeError, KeyError) as exc:
             if requested != "latest":
                 raise ValueError(f"Invalid requested release {requested}: {exc}") from exc
@@ -102,9 +143,10 @@ def select_backup(root, requested):
     raise ValueError("No complete compatible published NYX v2 backup found.")
 
 
-def restore(root, requested="latest", *, receipt=None):
+def restore(root, requested="latest", *, receipt=None, public=False):
     sync.check_root(root)
-    sync.connect()
+    if not public:
+        sync.connect()
     root.mkdir(parents=True, exist_ok=True)
     # Keep the same release through download, build, profile import and retries.
     lock = install.direct(root / ".nyx-restore-v2.tag")
@@ -113,9 +155,9 @@ def restore(root, requested="latest", *, receipt=None):
         require(TAG.fullmatch(saved) and requested in ("latest", saved),
                 "Another restore is in progress. Use its tag or a fresh data folder.")
         requested = saved
-        print("NYX | Resuming private backup", saved)
-    tag, remote, scratch, rows, selected, total, count = select_backup(root, requested)
-    print("NYX | Selected private backup", tag, flush=True)
+        print("NYX | Resuming backup", saved)
+    tag, remote, scratch, rows, selected, total, count = select_backup(root, requested, public=public)
+    print("NYX | Selected backup", tag, flush=True)
     profile_done = False
     for name, _, checksum in rows:
         if name == profile_transfer.KEY:
@@ -144,7 +186,7 @@ def restore(root, requested="latest", *, receipt=None):
                     os.link(tmp, lock)
         require(lock.read_text(encoding="ascii").strip() == tag, "Backup selection changed")
         receipt["tag"] = tag
-    ensure_library(root)
+    ensure_library(root, public=public)
     if not pending:
         print("NYX | Existing data matches", tag)
         return selected
@@ -155,7 +197,7 @@ def restore(root, requested="latest", *, receipt=None):
     for i in range(count):
         name = sync.part_name(i)
         print(f"Checking part {i+1}/{count}", flush=True)
-        get_asset(tag, remote[name], scratch)
+        get_asset(tag, remote[name], scratch, public=public)
     # Verify full files before promoting them. All staging is on the destination drive.
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         offset = 0
@@ -186,5 +228,5 @@ def restore(root, requested="latest", *, receipt=None):
             (Path(tmp) / name).rename(target)
     for i in range(count):
         (scratch / sync.part_name(i)).unlink()
-    print("NYX | Verified private NYX data:", tag)
+    print("NYX | Verified NYX data:", tag)
     return selected
