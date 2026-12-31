@@ -2,6 +2,14 @@
 
 Contract v2.2 D01–D03 / S02 development, awaiting operator verification. No model activation or API changes. Use Python 3.12+ and a fresh sibling export. The original Studio checkout, data and working app are left alone.
 
+## Long messages in standalone chat
+
+The XLM-R Clef router measures the latest user text and the exact route schema against the active checkpoint. Short requests follow the original single-pass path. When a request exceeds that budget, only the decision copy is split into overlapping slices of the original text. Each call passes the same serializer check before inference. Training limits and weights are unchanged.
+
+The console reports `NYX | route windows=` with the encoder limit and available text budget. Identical slices share a decision within the turn. Any selected slice triggers method checks. Otherwise incomplete takes priority over uncertain, then direct. When the text still fits every method's title question, method selection sees the entire request. For larger inputs it evaluates selected slices and includes each method at most once, in catalog order, if any score exceeds 0.5. More selected slices can increase latency and the number of methods. Cancellation or a failed decision discards partial results.
+
+Prometheus receives the original message and history. Its own context limit still applies, including the selected references and reply budget. Check `NYX | prefill verified` for successful injection. A direct route needs no injection. A window count alone does not establish selection accuracy.
+
 ## Registry upgrade for the existing R4 export
 
 Close Studio and all training workers. Use the checked-out scripts from feature/native-r4 with the adjacent nyx_catalog.json and methods.json. The snapshot is pinned by canonical digest. For a newer verified inventory use --registry pointing to AI-Thinking/catalog/subdomains.json and --methods for matching descriptions. Never supply a checkpoint or a dataset in place of the registry. Keep private data out of Git.

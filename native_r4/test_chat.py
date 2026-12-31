@@ -1,4 +1,6 @@
 import asyncio
+from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import sys
@@ -113,6 +115,102 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(await self.bind())
             self.assertEqual(check.call_args.args[1],"request")
             self.assertEqual(check.call_args.args[2]["M"]["instructions"],"Is title needed for this request?")
+
+    def small_encoder(self):
+        # 32 usable positions. The route leaves 20 and a title leaves 24.
+        config = dict(model_type="xlm-roberta", max_position_embeddings=34, pad_token_id=1)
+        Path(self.cache.name,"config.json").write_text(json.dumps(config))
+
+        def tokenizer(text, **kwargs):
+            return NS(input_ids=list(text))
+
+        def encode(tok, record, max_length):
+            key, = record["questions"]
+            fixed = 12 if key == "route" else (
+                8 if record["questions"][key]["instructions"].startswith("Is title") else 22)
+            size = fixed + len(tok(record["state"]).input_ids)
+            return NS(input_ids=range(min(max_length, size)))
+        return patch.object(chat, "encoder", return_value=(encode, tokenizer))
+
+    async def test_route_limit_and_one_past_it(self):
+        with self.small_encoder():
+            for n in (20, 21):
+                self.calls.clear()
+                text = "abcdefghijklmnopqrstu"[:n]
+                self.body["messages"][-1]["content"] = text
+                self.assertIsNotNone(await self.bind())
+                routes = [s for _, k, s in self.calls if k == "route"]
+                self.assertEqual(len(routes), 1 if n == 20 else 2)
+                self.assertTrue(all(len(s) <= 20 for s in routes))
+                self.assertEqual([s for _, k, s in self.calls if k == "M"], [text])
+
+    async def test_tail_only_request_preserves_native_history_and_full_input(self):
+        text = "أول الرسالة\n" + "0123456789" * 6 + " compute END"
+        self.body["messages"] = [dict(role="assistant",content="previous turn"),
+                                 dict(role="user",content=text)]
+        original = deepcopy(self.body)
+        api = sys.modules["routes"].systemone
+        decide = api._decide
+
+        async def late(cp, state, questions):
+            self.route = "selected" if "END" in state else "direct"
+            return await decide(cp,state,questions)
+
+        def render(path, body):
+            if path == "/tokenize":
+                return dict(tokens=[1,2,3])
+            return dict(prompt=text+"<think>"+body["messages"][-1].get("reasoning_content",""))
+
+        self.engine._llama_post_json = render
+        with self.small_encoder(), patch.object(api,"_decide",late):
+            apply = await self.bind()
+            result = apply(self.engine,self.body,self.event)
+        self.assertEqual(self.body,original)
+        self.assertEqual(result["messages"][:-1],original["messages"])
+        self.assertEqual(result["messages"][-1]["reasoning_content"],"trusted procedure")
+        self.assertTrue(all(state in text and len(state)<=20 for _,_,state in self.calls))
+        self.assertEqual(len([1 for _,k,_ in self.calls if k=="M"]),1)
+        self.assertIn("END",self.calls[-1][2])
+
+    async def test_window_error_does_not_inject_a_partial_result(self):
+        self.body["messages"][0]["content"] = "x"*30+"private tail"
+        api = sys.modules["routes"].systemone
+        decide = api._decide
+        async def failed(cp, state, questions):
+            if "tail" in state:
+                raise ValueError(state)
+            return await decide(cp,state,questions)
+        with self.small_encoder(), patch.object(api,"_decide",failed), self.assertLogs("nyx.chat") as logs:
+            self.assertIsNone(await self.bind())
+        self.assertTrue(self.calls)
+        self.assertTrue(all(k=="route" for _,k,_ in self.calls))
+        self.assertNotIn("private",str(logs.output))
+
+    async def test_window_cancel_stops_before_next_call(self):
+        self.body["messages"][0]["content"] = "a"*26+"b"*25
+        api = sys.modules["routes"].systemone
+        decide = api._decide
+        async def cancelled(cp,state,questions):
+            result = await decide(cp,state,questions)
+            self.event.set()
+            return result
+        with self.small_encoder(), patch.object(api,"_decide",cancelled):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.bind()
+        self.assertEqual(len(self.calls),1)
+
+    def test_windows_cover_unicode_without_gaps_or_stalling(self):
+        for text in ("العربيّ🦋\r\nأ" * 30, "x"*600, "a. b. c. "*35, " " * 200 + "end"):
+            # Use a separate cost function to model variable-width tokenization.
+            count = lambda s: len(s.encode())
+            covered = 0
+            for start, end in chat._window_spans(text, 23, count):
+                self.assertLessEqual(count(text[start:end]),23)
+                self.assertTrue(0<=start<=covered<end)
+                covered = end
+            self.assertEqual(covered,len(text))
+        with self.assertRaises(chat.TooLong):
+            list(chat._window_spans("🦋", 1, count))
 
     async def test_error_origin(self):
         err=Exception("private state")

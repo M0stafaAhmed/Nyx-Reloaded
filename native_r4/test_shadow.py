@@ -1,7 +1,9 @@
+import json
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
-from native_r4.shadow import preview, Method, Blocked, digest
+from native_r4.shadow import preview, Method, Blocked, Selector, digest
 
 
 class Shadow(unittest.TestCase):
@@ -51,6 +53,40 @@ class Shadow(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.probe()
         self.assertFalse(self.calls)
+
+    def test_window_union_keeps_catalog_order_and_counts_actual_calls(self):
+        states = ("first","middle","middle","last")
+        calls = []
+        def api(path, body):
+            state = body["state"]
+            key, = body["questions"]
+            calls.append((key,state))
+            if key == "route":
+                self.route = "uncertain" if state == "middle" else "selected"
+            result = self.api(path,body)
+            if key != "route":
+                result["answers"][key]["noul"] = .9 if key=="B" or state=="last" else .5
+            return result
+        selector = Selector(api,self.model,self.methods,"fixture",plan=lambda text:(states,False))
+        req = SimpleNamespace(history=(),attachments=(),prompt="first middle middle last",
+                              methods=self.methods,turn_id="t",catalog_sha256="catalog",
+                              bundle_sha256=selector.bundle_sha256)
+        result = json.loads(selector.select(req))
+        self.assertEqual(result["method_ids"],["A","B"])
+        self.assertEqual(result["steps"],len(calls))
+        self.assertEqual(calls,[("route","first"),("route","middle"),("route","last"),
+                                ("A","first"),("A","last"),("B","first")])
+
+    def test_unresolved_fragments_do_not_become_direct(self):
+        for outcome in ("direct", "uncertain", "incomplete"):
+            def api(path,body):
+                self.route = "direct" if body["state"]=="first" else outcome
+                return self.api(path,body)
+            selector = Selector(api,self.model,self.methods,"fixture",plan=lambda text:(("first","last"),False))
+            req = SimpleNamespace(history=(),attachments=(),prompt="first last",methods=self.methods,
+                                  turn_id="t",catalog_sha256="catalog",bundle_sha256=selector.bundle_sha256)
+            result = json.loads(selector.select(req))
+            self.assertEqual((result["status"],result["method_ids"],result["steps"]),(outcome,[],2))
 
     def test_early_close(self):
         self.suffix="</think>"

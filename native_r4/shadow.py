@@ -56,9 +56,13 @@ def inventory(repo, root, descriptions):
 
 
 class Selector:
-    def __init__(self, api, model, methods, fingerprint):
+    def __init__(self, api, model, methods, fingerprint, *, plan=None):
         self.api, self.model = api, model
-        self.bundle_sha256 = digest(prep.canonical([model,fingerprint,REV,catalog_hash(methods),ROUTE,0.5]))
+        self.plan = plan
+        policy = [model,fingerprint,REV,catalog_hash(methods),ROUTE,0.5]
+        if plan is not None:
+            policy.append("windowed-routing-v1")
+        self.bundle_sha256 = digest(prep.canonical(policy))
         self.error = None
 
     def ask(self, prompt, key, question):
@@ -79,20 +83,32 @@ class Selector:
 
     def select(self, req):
         ensure(not req.history and not req.attachments, "single text turn only")
-        route = self.ask(req.prompt,"route",ROUTE).get("choice")
         reasons = {"direct":"no_specialist_needed","selected":"sufficient",
                    "uncertain":"ambiguous","incomplete":"no_match"}
-        ensure(route in reasons,"invalid route")
-        ids, steps = [], 1
+        windows, full = self.plan(req.prompt) if self.plan else ((req.prompt,), True)
+        # Scope decisions to this turn. Repeated windows need one classification.
+        routes = {}
+        for state in dict.fromkeys(windows):
+            choice = self.ask(state,"route",ROUTE).get("choice")
+            ensure(choice in reasons,"invalid route")
+            routes[state] = choice
+        ensure(routes, "empty routing plan")
+        # A standalone direct fragment cannot veto a specialist request elsewhere.
+        route = next(status for status in ("selected","incomplete","uncertain","direct")
+                     if status in routes.values())
+        ids, steps = [], len(routes)
         if route == "selected":
+            states = (req.prompt,) if full else tuple(s for s, r in routes.items() if r == "selected")
             for m in req.methods:
                 q = {"type":"noul","instructions":"Is this method necessary for the request?\n"+m.scope}
-                prob = self.ask(req.prompt,m.id,q).get("noul")
-                ensure(type(prob) in (float,int) and math.isfinite(prob) and 0<=prob<=1,
-                       "invalid method probability")
-                if prob > 0.5:
-                    ids.append(m.id)
-                steps += 1
+                for state in states:
+                    prob = self.ask(state,m.id,q).get("noul")
+                    steps += 1
+                    ensure(type(prob) in (float,int) and math.isfinite(prob) and 0<=prob<=1,
+                           "invalid method probability")
+                    if prob > 0.5:
+                        ids.append(m.id)
+                        break
             if not ids:
                 route = "incomplete"
         return json.dumps(dict(schema="nyx.decision/1",turn_id=req.turn_id,

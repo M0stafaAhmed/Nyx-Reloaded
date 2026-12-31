@@ -11,7 +11,7 @@ import tempfile
 import threading
 from copy import copy
 
-from native_r4.shadow import HERE, Selector, inventory, prep
+from native_r4.shadow import HERE, ROUTE, Selector, inventory, prep
 from r2.studio import StudioTurn
 from r2.decision import Blocked, Halt
 from r2.turn import digest
@@ -47,7 +47,7 @@ class TooLong(Blocked):
     pass
 
 
-def check_length(checkpoint, state, questions):
+def _encoder_config(checkpoint):
     folder = Path(checkpoint.source)
     config = folder/"config.json"
     if checkpoint.layout != "clef" or not config.is_file():
@@ -56,8 +56,16 @@ def check_length(checkpoint, state, questions):
     if cfg.get("model_type") != "xlm-roberta":
         return
     limit = int(cfg["max_position_embeddings"]) - int(cfg.get("pad_token_id",1)) - 1
+    return limit, str(folder), config.stat().st_mtime_ns
+
+
+def check_length(checkpoint, state, questions):
+    settings = _encoder_config(checkpoint)
+    if settings is None:
+        return
+    limit, source, stamp = settings
     with _encoder_lock:
-        encode, tokenizer = encoder(str(folder),config.stat().st_mtime_ns)
+        encode, tokenizer = encoder(source, stamp)
         try:
             item = encode(tokenizer, {"state":state,"questions":questions}, max_length=limit+1)
         except ValueError as exc:
@@ -66,6 +74,85 @@ def check_length(checkpoint, state, questions):
             raise
         if len(item.input_ids)>limit:
             raise TooLong("encoder length exceeded")
+
+
+def title_question(key, title):
+    return {key:dict(type="noul", instructions=f"Is {title} needed for this request?")}
+
+
+def _window_spans(text, capacity, count):
+    """Slice the original string, never decode token IDs back into user text."""
+    start = 0
+    covered = 0
+    while covered < len(text):
+        # Bound each probe even for a large paste. Verify every candidate in
+        # isolation because tokenization can change at a new left boundary.
+        hi = min(len(text), start + 8 * capacity)
+        lo = hi if count(text[start:hi]) <= capacity else start
+        while lo < hi:
+            end = (lo + hi + 1) // 2
+            if count(text[start:end]) <= capacity:
+                lo = end
+            else:
+                hi = end - 1
+        if lo <= covered:
+            if start < covered:
+                start = covered
+                continue
+            raise TooLong("no room for a text segment")
+        end = lo
+        if end < len(text):
+            # Prefer paragraph, sentence or word edges. Recheck after cutting.
+            floor = max(covered + 1, start + (end - start) * 3 // 4)
+            for marker in ("\n", ". ", "。", "؟", " "):
+                cut = text.rfind(marker, floor, end)
+                if cut >= floor and count(text[start:cut + len(marker)]) <= capacity:
+                    end = cut + len(marker)
+                    break
+        yield start, end
+        # A small overlap preserves requests crossing a boundary. Always advance.
+        start = end - min(96, (end - start) // 6)
+        covered = end
+
+
+def route_plan(checkpoint, prompt, titles, cancelled):
+    """Keep the trained route schema and fit only the decision copy to this checkpoint."""
+    settings = _encoder_config(checkpoint)
+    if settings is None:
+        return (prompt,), True
+    limit, source, stamp = settings
+    with _encoder_lock:
+        encode, tokenizer = encoder(source, stamp)
+
+    def guard():
+        if cancelled():
+            raise Blocked("cancelled")
+
+    def capacity(questions):
+        guard()
+        # Clef encodes state separately from the fixed prefix, schema and suffix.
+        with _encoder_lock:
+            fixed = encode(tokenizer, {"state":"", "questions":questions}, max_length=limit)
+        return limit - len(fixed.input_ids)
+
+    def count(text):
+        guard()
+        with _encoder_lock:
+            return len(tokenizer(text, add_special_tokens=False, truncation=False, verbose=False).input_ids)
+
+    route_room = capacity({"route": ROUTE})
+    size = count(prompt)
+    if size <= route_room:
+        return (prompt,), True
+    title_room = min((capacity(title_question(k, v)) for k, v in titles.items()), default=route_room)
+    room = min(route_room, title_room)
+    if room < 1:
+        raise TooLong("no encoder capacity after schema")
+    parts = tuple(prompt[a:b] for a, b in _window_spans(prompt, room, count))
+    # Slight route overflow often still fits one complete request per method.
+    full = size <= title_room
+    print(f"NYX | route windows={len(parts)} | encoder limit={limit} | state budget={room} | full method state={full}", flush=True)
+    return parts, full
 
 
 def prompt_text(messages):
@@ -149,6 +236,7 @@ async def bind(backend, messages, request, cancel, thinking):
         stage = "route"
         key = "route"
         titles = {m.id:m.title for m in methods}
+        title_calls = 0
 
         async def decide(state,questions):
             nonlocal stage
@@ -175,7 +263,7 @@ async def bind(backend, messages, request, cancel, thinking):
                     await asyncio.sleep(delay)
 
         def ask(path, body):
-            nonlocal stage, key
+            nonlocal stage, key, title_calls
             key, = body["questions"]
             stage = "encoder"
             if cancel.is_set() or stop.is_set():
@@ -185,10 +273,9 @@ async def bind(backend, messages, request, cancel, thinking):
             except TooLong:
                 if key not in titles:
                     raise
-                # Keep the entire request and the same candidate. Only compact its description.
-                body["questions"] = {key:dict(type="noul",instructions=f"Is {titles[key]} needed for this request?")}
+                body["questions"] = title_question(key, titles[key])
                 check_length(checkpoint,body["state"],body["questions"])
-                print(f"NYX | {key} | using title to fit encoder",flush=True)
+                title_calls += 1
             future = asyncio.run_coroutine_threadsafe(decide(body["state"],body["questions"]),loop)
             try:
                 result = future.result(timeout=180)
@@ -203,7 +290,11 @@ async def bind(backend, messages, request, cancel, thinking):
                     future.cancel()
 
         def select():
-            selector = Selector(ask,checkpoint.name,methods,digest(checkpoint.source.encode()))
+            def plan(text):
+                nonlocal stage
+                stage = "encoder"
+                return route_plan(checkpoint, text, titles, lambda: cancel.is_set() or stop.is_set())
+            selector = Selector(ask,checkpoint.name,methods,digest(checkpoint.source.encode()), plan=plan)
             # Studio retains its complete native history. This copy supplies only the new text to the router.
             body = dict(model="Prometheus",messages=[dict(role="user",content=prompt)],max_tokens=1)
             return StudioTurn("studio",body,methods,selector,cache.name,None,backend.context_length,0)
@@ -220,6 +311,11 @@ async def bind(backend, messages, request, cancel, thinking):
             stop.set()
             if not task.done():
                 task.cancel()
+            # A disconnect can race with a failed worker between window calls.
+            # Collect its exception without replacing the caller's cancellation.
+            await asyncio.gather(task, return_exceptions=True)
+        if title_calls:
+            print(f"NYX | title-only method checks={title_calls}", flush=True)
         print("NYX |",checkpoint.name,"|",turn.turn.decision.status,"|",",".join(turn.turn.decision.ids),flush=True)
         if not turn.turn.files:
             return None
