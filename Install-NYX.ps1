@@ -15,11 +15,7 @@ if (Test-Path -LiteralPath '.nyx') {
 $env:NYX_CUDA_BUILD = Get-NyxCudaBuild -Detect:$FromGitHub
 foreach ($name in @('uv','git','node')) { Install-NyxTool $name }
 Enable-NyxTools
-$uv = Get-NyxToolPath 'uv'
-& $uv python install 3.12.16 --no-bin
-if ($LASTEXITCODE -ne 0) { throw 'Could not prepare private Python 3.12.' }
-$python = & $uv python find --managed-python 3.12.16
-if ($LASTEXITCODE -ne 0 -or !$python) { throw 'Managed Python missing.' }
+$python = Initialize-NyxPython
 $setup = @('-I','-B','standalone/install.py')
 if ($PSBoundParameters.ContainsKey('Port')) { $setup += @('--port', "$Port") }
 if ($FromGitHub) {

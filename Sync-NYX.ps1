@@ -14,12 +14,8 @@ Set-Location -LiteralPath $PSScriptRoot
 $python = Join-Path $Root 'source\Nyx-Standalone\.nyx\venv\Scripts\python.exe'
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
     Install-NyxTool 'uv'
-    $uv = Get-NyxToolPath 'uv'
-    $env:UV_PYTHON_INSTALL_DIR = Join-Path $NyxTools 'python'
-    & $uv python install 3.12.16 --no-bin
-    if ($LASTEXITCODE -ne 0) { throw 'Managed Python setup failed.' }
-    $python = & $uv python find --managed-python 3.12.16
-    if ($LASTEXITCODE -ne 0 -or !$python) { throw 'Python 3.12 missing.' }
+    Enable-NyxManagedPython
+    $python = Initialize-NyxPython
 }
 if (!$Plan) {
     Install-NyxTool 'gh'

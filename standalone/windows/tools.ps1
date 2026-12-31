@@ -57,6 +57,29 @@ function Install-NyxTool([string]$Name) {
     }
 }
 
+function Enable-NyxManagedPython {
+    # uv rejects --python-preference (including its env form) with --managed-python.
+    foreach ($key in @('UV_PYTHON_PREFERENCE','UV_NO_MANAGED_PYTHON','UV_PYTHON')) {
+        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+    }
+    $env:UV_MANAGED_PYTHON = '1'
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $NyxTools 'python'
+    $env:UV_NO_CONFIG = '1'
+}
+
+function Initialize-NyxPython {
+    $uv = Get-NyxToolPath 'uv'
+    $version = '3.12.16'
+    & $uv python install $version --no-bin | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "uv could not prepare NYX Python $version (exit $LASTEXITCODE)." }
+    # Skip active or project virtual environments. UV_MANAGED_PYTHON limits lookup to managed installs.
+    $python = & $uv python find --system $version
+    if ($LASTEXITCODE -ne 0 -or !$python -or !(Test-Path -LiteralPath $python -PathType Leaf)) {
+        throw "uv python find failed for $version in $env:UV_PYTHON_INSTALL_DIR (exit $LASTEXITCODE)."
+    }
+    return $python
+}
+
 function Enable-NyxTools {
     $paths = foreach ($name in @('git','node','uv')) {
         $exe = Get-NyxToolPath $name
@@ -64,11 +87,9 @@ function Enable-NyxTools {
         Split-Path $exe
     }
     $env:PATH = ($paths -join ';') + ';' + $env:PATH
-    $env:UV_PYTHON_INSTALL_DIR = Join-Path $NyxTools 'python'
+    Enable-NyxManagedPython
     $env:UV_LINK_MODE = 'copy'
-    $env:UV_PYTHON_PREFERENCE = 'only-managed'
-    $env:UV_NO_CONFIG = '1'
-    foreach ($key in @('UV_CACHE_DIR','PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX','UV_PYTHON')) {
+    foreach ($key in @('UV_CACHE_DIR','PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX')) {
         [Environment]::SetEnvironmentVariable($key, $null, 'Process')
     }
 }
