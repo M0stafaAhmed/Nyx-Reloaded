@@ -21,14 +21,17 @@ REPO = OWNER + "/Nyx-Reloaded-Data"
 API = "repos/" + REPO
 PART = 512 * 1024**2
 BUFFER = 4 * 1024**2
-MANIFEST = "nyx-v1.json"
-PROMETHEUS = "models/Prometheus.gguf"
+MANIFEST = "nyx-v2.json"
 OUTPUTS = "data/nyx/outputs/"
 UPLOADS = "data/nyx/assets/datasets/uploads/"
 B1K = "models__project-nyx-reloaded-b1k_1798654436"
-MODEL_EXT = {".json", ".safetensors", ".model", ".txt", ".vocab", ".tiktoken"}
+V11 = "project-nyx-reloaded-v10_1798649954__project-nyx-reloaded-v11_1798651047"
+RUNS = {"B1K": B1K, "V11": V11}
+BASE = "decision/models/"
+DATASETS = "decision/datasets/"
+MODEL_EXT = {".json", ".model", ".txt", ".vocab", ".tiktoken"}
 DATA_EXT = {".jsonl", ".json", ".parquet", ".csv", ".tsv", ".txt", ".yaml", ".yml", ".arrow"}
-GROUPS = ("decision/models/", "decision/datasets/", "decision/checkpoints/", OUTPUTS, UPLOADS)
+GROUPS = (BASE, DATASETS, OUTPUTS, UPLOADS)
 
 
 def require(ok, message):
@@ -37,7 +40,7 @@ def require(ok, message):
 
 
 def allowed(name):
-    if name in (PROMETHEUS, profile_transfer.KEY):
+    if name == profile_transfer.KEY:
         return True
     parts = name.split("/")
     if any(not x or x.startswith(".") or x.endswith((" ", ".")) or PureWindowsPath(x).is_reserved()
@@ -48,10 +51,16 @@ def allowed(name):
     if not name.startswith(GROUPS):
         return False
     ext = Path(name).suffix.lower()
-    if name.startswith((GROUPS[1], UPLOADS)):
+    if name.startswith((DATASETS, UPLOADS)):
         return ext in DATA_EXT
-    if name.startswith(OUTPUTS) and len(parts) < 5:
+    # Only the flat base folder and the two exact merged runs. Exclude nested training checkpoints.
+    if name.startswith(OUTPUTS):
+        if len(parts) != 5 or parts[3] not in RUNS.values():
+            return False
+    elif len(parts) != 3:
         return False
+    if ext == ".safetensors":
+        return parts[-1] == "model.safetensors" or (name.startswith(OUTPUTS) and parts[-1] == "joint_head.safetensors")
     return ext in MODEL_EXT or ext in {".yaml", ".yml", ".jsonl"}
 
 
@@ -62,14 +71,15 @@ def check_root(root):
             "Choose a dedicated NYX data directory outside Git.")
 
 
-def walk(folder):
+def walk(folder, *, recursive=True):
     install.direct(folder)
     for item in sorted(folder.iterdir()):
         install.direct(item)
         if item.name.startswith(".") or item.name in {"__pycache__", "cache", "logs", "wandb", "runs"}:
             continue
         if item.is_dir():
-            yield from walk(item)
+            if recursive:
+                yield from walk(item)
         elif item.is_file():
             yield item
 
@@ -89,13 +99,10 @@ def inventory(root, profiles, selected):
                     f"Conflicting versions of {name}. Choose one -ProfilePath explicitly.")
         files[name] = path
 
-    model = install.direct(root / PROMETHEUS)
-    with model.open("rb") as stream:
-        require(stream.read(4) == b"GGUF", "Invalid Prometheus model")
-    add(model, PROMETHEUS)
-    for prefix in GROUPS[:3]:
+    require(selected in RUNS.values(), "Choose B1K or V11 as the default checkpoint.")
+    for prefix in (BASE, DATASETS):
         folder = root / prefix
-        for path in walk(folder):
+        for path in walk(folder, recursive=prefix == DATASETS):
             add(path, prefix + path.relative_to(folder).as_posix())
     for name in ("decision/models/config.json", "decision/models/model.safetensors"):
         require(name in files and files[name].stat().st_size, "Missing base model file: " + name)
@@ -105,27 +112,22 @@ def inventory(root, profiles, selected):
         print("Checking", profile)
         outputs = install.direct(profile / "outputs")
         if outputs.is_dir():
-            for run in sorted(outputs.iterdir()):
-                if run.name.startswith(".") or not run.is_dir():
-                    continue
-                install.direct(run)
-                if not any((run / n).exists() for n in ("joint_head.safetensors", "joint_head_config.json")):
-                    print("Not a merged Decision run, left on source:", run.name)
+            for name in RUNS.values():
+                run = install.direct(outputs / name)
+                if not run.is_dir():
                     continue
                 install.check_decision(run)
-                for path in walk(run):
-                    add(path, OUTPUTS + path.relative_to(outputs).as_posix())
-                runs.add(run.name)
+                for path in walk(run, recursive=False):
+                    add(path, OUTPUTS + name + "/" + path.name)
+                runs.add(name)
         uploads = install.direct(profile / "assets/datasets/uploads")
         if uploads.is_dir():
             for path in walk(uploads):
                 add(path, UPLOADS + path.relative_to(uploads).as_posix())
-    require(selected in runs, f"Missing {selected}. Select a complete run by folder name with -Checkpoint.")
-    for group in (GROUPS[1], GROUPS[2], UPLOADS):
+    for label, name in RUNS.items():
+        require(name in runs, f"Missing required merged {label} folder: {name}")
+    for group in (DATASETS, UPLOADS):
         require(any(x.startswith(group) for x in files), "No files located under " + group)
-    print(f"NYX | {len(runs)} merged runs, {len(files)} files, "
-          f"{sum(p.stat().st_size for p in files.values())/1024**3:.2f} GiB")
-    print("NYX | Default checkpoint (saved settings take precedence):", selected)
     return files
 
 
@@ -134,7 +136,7 @@ def digest(data):
 
 
 def tag_for(raw):
-    return "nyx-v1-" + digest(raw)[:24]
+    return "nyx-v2-" + digest(raw)[:24]
 
 
 def describe(files, selected):
@@ -142,13 +144,13 @@ def describe(files, selected):
     for name, path in sorted(files.items()):
         info = path.stat()
         rows.append([name, info.st_size, install.sha(path).hex()])
-    return json.dumps(dict(version=1, checkpoint=selected, library=install.REV, files=rows),
+    return json.dumps(dict(version=2, checkpoint=selected, library=install.REV, files=rows),
                       separators=(",", ":")).encode()
 
 
 def validate(raw):
     doc = json.loads(raw)
-    require(doc["version"] == 1 and doc["library"] == install.REV, "Incompatible NYX version")
+    require(doc["version"] == 2 and doc["library"] == install.REV, "Incompatible NYX version")
     names = set()
     rows = doc["files"]
     for name, size, fingerprint in rows:
@@ -157,10 +159,10 @@ def validate(raw):
                 "Bad file metadata")
         names.add(name.casefold())
     selected = doc["checkpoint"]
-    require(selected and not selected.startswith((".", "-")) and PureWindowsPath(selected).name == selected,
-            "Invalid checkpoint")
-    required = [PROMETHEUS, "decision/models/model.safetensors", "decision/models/config.json"]
-    required.extend(OUTPUTS + selected + "/" + n for n in install.CLEF)
+    require(selected in RUNS.values(), "Invalid checkpoint")
+    required = [BASE + "model.safetensors", BASE + "config.json"]
+    for run in RUNS.values():
+        required.extend(OUTPUTS + run + "/" + n for n in install.CLEF)
     require(all(n.casefold() in names for n in required), "Required model files missing")
     require(0 < sum(x[1] for x in rows) <= 999 * PART, "Release size outside supported range")
     return rows, selected
@@ -266,8 +268,7 @@ def release_for(raw):
     existing = next((r for r in releases if r["tag_name"] == tag), None)
     if existing:
         return existing
-    # A v1 workstation may have stopped immediately after creating its empty
-    # draft. Reuse only a matching, still-empty NYX draft for the same files.
+    # Reuse only an empty v2 draft for the same files without a profile.
     previous = json.loads(raw)
     prior = [row for row in previous["files"] if row[0] != profile_transfer.KEY]
     if len(prior) < len(previous["files"]):
@@ -373,12 +374,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path("D:/NYX"))
     parser.add_argument("--profile", type=Path)
-    parser.add_argument("--checkpoint", default=B1K)
+    parser.add_argument("--checkpoint", default=B1K, help="Default only: B1K or V11. Both are synced.")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--skip-profile", action="store_true")
     parser.add_argument("--chat-profile", type=Path)
     args = parser.parse_args()
     root = args.root
+    args.checkpoint = RUNS.get(args.checkpoint.upper(), args.checkpoint)
     profiles = [args.profile] if args.profile else [
         root / "data/studio", Path.home() / ".unsloth/studio", root / "data/nyx",
         root / "source/Nyx-Standalone/.nyx/home/.unsloth/studio"]
@@ -391,7 +393,12 @@ def main():
         save_plan(root, files, args.checkpoint)
         for group in GROUPS:
             print(group, sum(n.startswith(group) for n in files), "files")
-        print(PROMETHEUS)
+        for label, run in RUNS.items():
+            print(f"NYX | {label}: {run}")
+        print("NYX | Default checkpoint (saved settings take precedence):", args.checkpoint)
+        print("NYX | Manual copy only: Prometheus.gguf. No GGUF or legacy checkpoints uploaded.")
+        print(f"NYX | Private sync v2: {len(files)} files, "
+              f"{sum(p.stat().st_size for p in files.values())/1024**3:.2f} GiB")
         if args.plan:
             return
         print("Login databases, logs and environments are excluded.")
@@ -405,5 +412,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit("NYX | Sync interrupted. No local source files removed. Rerun to verify and resume.")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"NYX | {exc}") from exc

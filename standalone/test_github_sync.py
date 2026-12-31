@@ -8,6 +8,9 @@ from unittest.mock import patch
 from standalone import github_restore as restore, github_sync as sync, install
 
 
+PROMETHEUS = "models/Prometheus.gguf"
+
+
 class Release:
     def __init__(self):
         self.contents = {}
@@ -52,6 +55,8 @@ class Release:
                     self.draft = False
         elif endpoint == url + "/latest":
             assert not self.draft
+        elif endpoint == url + "/tags/" + self.tag:
+            assert not self.draft
         else:
             raise AssertionError(endpoint)
         return self.view()
@@ -79,7 +84,7 @@ class PrivateSync(unittest.TestCase):
                                         api=self.remote.api, connect=lambda **kwargs: 123,
                                         private_repo=lambda: 123))
         self.enterContext(patch.object(restore, "ensure_library"))
-        self.write(sync.PROMETHEUS, b"GGUF" + b"x" * 97)
+        self.write(PROMETHEUS, b"GGUF" + b"x" * 97)
         self.write("decision/models/model.safetensors", b"base")
         self.write("decision/models/config.json", b"{}")
         self.write("decision/datasets/raw/x.jsonl", b"{}")
@@ -90,7 +95,7 @@ class PrivateSync(unittest.TestCase):
         self.write("data/studio/studio.db", b"excluded")
         self.write("data/studio/assets/datasets/uploads/file.jsonl", b"{}")
         self.write("data/studio/outputs/partial/config.json", b"{}")
-        for run in (sync.B1K, "v11"):
+        for run in (sync.B1K, sync.V11, "v11", sync.V11 + "-copy", "legacy"):
             for name in install.CLEF:
                 self.write(f"data/studio/outputs/{run}/{name}", b"{}" if name.endswith(".json") else b"weight")
         self.files = sync.inventory(self.root, [self.profile], sync.B1K)
@@ -143,15 +148,16 @@ class PrivateSync(unittest.TestCase):
         self.assertEqual(restore.restore(self.dest), sync.B1K)
         for path, original in self.files.items():
             self.assertEqual(original.read_bytes(), (self.dest / path).read_bytes())
-        self.assertTrue((self.dest / "data/nyx/outputs/v11/model.safetensors").is_file())
+        self.assertTrue((self.dest / sync.OUTPUTS / sync.V11 / "model.safetensors").is_file())
         self.assertTrue((self.dest / sync.UPLOADS / "file.jsonl").is_file())
         self.assertFalse(any(b"excluded" in data for data in self.remote.contents.values()))
         self.assertNotIn(b"partial", self.raw)
         self.assertEqual(restore.restore(self.dest), sync.B1K)
-        (self.dest / sync.PROMETHEUS).write_bytes(b"local")
+        self.assertFalse((self.dest / PROMETHEUS).exists())
+        (self.dest / "decision/models/model.safetensors").write_bytes(b"local")
         with self.assertRaisesRegex(ValueError, "preserved"):
             restore.restore(self.dest)
-        self.assertEqual((self.dest / sync.PROMETHEUS).read_bytes(), b"local")
+        self.assertEqual((self.dest / "decision/models/model.safetensors").read_bytes(), b"local")
 
     def test_corrupt_transfer_stops(self):
         self.remote.interrupt = False
@@ -159,7 +165,7 @@ class PrivateSync(unittest.TestCase):
         self.remote.corrupt = True
         with self.assertRaisesRegex(ValueError, "checksum"):
             restore.restore(self.dest)
-        self.assertFalse((self.dest / sync.PROMETHEUS).exists())
+        self.assertFalse((self.dest / PROMETHEUS).exists())
         self.remote.corrupt = False
         self.assertEqual(restore.restore(self.dest), sync.B1K)
 
@@ -172,10 +178,48 @@ class PrivateSync(unittest.TestCase):
         doc["files"].append(doc["files"][0])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             sync.validate(json.dumps(doc).encode())
-        self.write(sync.PROMETHEUS, b"GGUF-changed")
+        self.write("decision/models/model.safetensors", b"base-changed")
         with self.assertRaisesRegex(ValueError, "Source changed"):
             sync.upload(self.root, self.files, self.raw)
         self.assertTrue(self.remote.draft)
+
+    def test_only_exact_checkpoints_and_manual_gguf(self):
+        self.write("decision/models/old/model.safetensors", b"excluded")
+        self.write(f"data/studio/outputs/{sync.V11}/checkpoint-30/model.safetensors", b"excluded")
+        files = sync.inventory(self.root, [self.profile], sync.V11)
+        self.assertEqual(files, self.files)
+        self.assertEqual({p.split("/")[3] for p in files if p.startswith(sync.OUTPUTS)}, {sync.B1K, sync.V11})
+        self.assertNotIn(PROMETHEUS, files)
+        self.assertFalse(any(p.startswith("decision/checkpoints/") or "/old/" in p or "checkpoint-30" in p
+                             for p in files))
+        (self.root / PROMETHEUS).unlink()
+        self.assertEqual(sync.inventory(self.root, [self.profile], sync.B1K), files)
+        self.remote.interrupt = False
+        (self.dest / "models").mkdir(parents=True)
+        manual = self.dest / PROMETHEUS
+        manual.write_bytes(b"GGUF-manual")
+        sync.upload(self.root, files, sync.describe(files, sync.V11))
+        self.assertTrue(self.remote.tag.startswith("nyx-v2-"))
+        self.assertEqual(restore.restore(self.dest, self.remote.tag), sync.V11)
+        self.assertEqual(manual.read_bytes(), b"GGUF-manual")
+
+    def test_block_unselected_payload_and_incomplete_runs(self):
+        for name in (PROMETHEUS, "decision/checkpoints/test/model.safetensors",
+                     sync.OUTPUTS + "other/model.safetensors", sync.OUTPUTS + sync.B1K + "/old/model.safetensors"):
+            doc = json.loads(self.raw)
+            doc["files"].append([name, 1, "0" * 64])
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                sync.validate(json.dumps(doc).encode())
+        with self.assertRaisesRegex(ValueError, "Choose"):
+            sync.inventory(self.root, [self.profile], "legacy")
+        for run in sync.RUNS.values():
+            doc = json.loads(self.raw)
+            doc["files"] = [r for r in doc["files"] if not r[0].startswith(sync.OUTPUTS + run + "/")]
+            with self.assertRaisesRegex(ValueError, "missing"):
+                sync.validate(json.dumps(doc).encode())
+        (self.profile / "outputs" / sync.V11 / "joint_head.safetensors").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            sync.inventory(self.root, [self.profile], sync.B1K)
 
     def test_conflicting_profiles(self):
         self.write("data/nyx/assets/datasets/uploads/file.jsonl", b"different")

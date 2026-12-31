@@ -7,6 +7,7 @@ $branch = 'consolidation/standalone'
 $url = 'https://github.com/M0stafaAhmed/Nyx-Reloaded.git'
 $before = '74be2295d8c20001e3b5f1a4c3c8a0446cd8661c'
 $fixed = 'ca3e2c6922c2dcbb0e2c73370835a9831ef0c867'
+$connected = '44f3abd90ebcde08c23076cc19c73925b4f13351'
 $root = (Get-Item -LiteralPath $Folder -Force).FullName
 function Invoke-NyxGit {
     & git @args
@@ -60,29 +61,33 @@ try {
             $dirty = @(Invoke-NyxGit @repo status --porcelain=v1 --untracked-files=no)
             $paths = @()
             if ($dirty.Count) {
-                $known = @(Invoke-NyxGit @repo diff-tree --no-commit-id --name-only -r $before $fixed)
+                $known = @(Invoke-NyxGit @repo diff --name-only --diff-filter=AM $before HEAD)
                 foreach ($entry in $dirty) {
                     $name = $entry.Substring(3)
-                    if ($entry -ceq ' D Connect-NYX.ps1') {
+                    if ($name -cnotin $known) {
+                        throw "Unexpected local difference preserved: $entry"
+                    }
+                    if ($entry -ceq " D $name" -and !(Test-Path -LiteralPath $name) -and
+                        !(Invoke-NyxGit @repo ls-tree $before -- $name)) {
                         $paths += $name
                         continue
                     }
-                    if ($name -cnotin $known -or
-                        (Invoke-NyxGit @repo rev-parse "HEAD:$name") -ne (Invoke-NyxGit @repo rev-parse "${fixed}:$name")) {
-                        throw "Unexpected local difference preserved: $entry"
-                    }
-                    $old = Invoke-NyxGit @repo ls-tree $before -- $name
-                    if ($old) {
-                        Assert-NyxPath $name
-                        if ($entry -cne " M $name" -or (Invoke-NyxGit @repo hash-object --no-filters -- $name) -ne ($old -split '\s+')[2]) {
-                            throw "Local edit preserved: $name"
+                    Assert-NyxPath $name
+                    $hash = Invoke-NyxGit @repo hash-object --no-filters -- $name
+                    $matchesSource = $false
+                    foreach ($version in $before, $fixed, $connected) {
+                        $old = Invoke-NyxGit @repo ls-tree $version -- $name
+                        if ($old -and $hash -eq ($old -split '\s+')[2]) {
+                            $matchesSource = $true
+                            break
                         }
-                    } elseif ($entry -cne " D $name" -or (Test-Path -LiteralPath $name)) {
-                        throw "Local file preserved: $name"
+                    }
+                    if ($entry -cne " M $name" -or !$matchesSource) {
+                        throw "Local edit preserved: $name"
                     }
                     $paths += $name
                 }
-                # Only missing additions and byte-identical files from the old release.
+                # Restore additions and files matching a known NYX release byte for byte.
                 Invoke-NyxGit @repo restore --worktree -- @paths
                 if (Invoke-NyxGit @repo status --porcelain=v1 --untracked-files=no) {
                     throw 'Source verification failed. Git metadata was not installed.'

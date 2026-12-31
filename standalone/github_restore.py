@@ -49,11 +49,11 @@ def restore(root, requested="latest", *, receipt=None):
     if requested == "latest":
         release = sync.api(sync.API + "/releases/latest")
     else:
-        require(re.fullmatch("nyx-v1-[0-9a-f]{24}", requested), "Invalid NYX release tag")
+        require(re.fullmatch("nyx-v2-[0-9a-f]{24}", requested), "Invalid NYX release tag")
         release = sync.api(sync.API + "/releases/tags/" + requested)
     tag = release["tag_name"]
-    require(not release["draft"] and re.fullmatch("nyx-v1-[0-9a-f]{24}", tag)
-            and requested in ("latest", tag), "Expected a published NYX release")
+    require(not release["draft"] and re.fullmatch("nyx-v2-[0-9a-f]{24}", tag)
+            and requested in ("latest", tag), "Expected a published NYX v2 release. Run the updated Sync-NYX.ps1 first.")
     remote = sync.assets(release)
     manifest = remote[sync.MANIFEST]
     require(0 < manifest["size"] < 16 * 1024**2, "Invalid manifest size")
@@ -117,9 +117,8 @@ def restore(root, requested="latest", *, receipt=None):
                             remaining -= len(data)
                             offset += len(data)
             require(install.sha(path).hex() == checksum, "Invalid restored file: " + name)
-        install.check_decision(Path(tmp) / sync.OUTPUTS / selected)
-        with (Path(tmp) / sync.PROMETHEUS).open("rb") as model:
-            require(model.read(4) == b"GGUF", "Invalid GGUF")
+        for run in sync.RUNS.values():
+            install.check_decision(Path(tmp) / sync.OUTPUTS / run)
         for name in pending:
             target = install.direct(root / name)
             target.parent.mkdir(parents=True, exist_ok=True)
