@@ -21,7 +21,8 @@ class Release:
         self.uploads = []
 
     def view(self):
-        return dict(id=923, tag_name=self.tag, draft=self.draft, name=self.tag, body=sync.RELEASE_NOTES, assets=[
+        return dict(id=923, tag_name=self.tag, draft=self.draft, name=self.tag, body=sync.RELEASE_NOTES,
+                    prerelease=False, published_at=None if self.draft else "2026-12-21T00:00:00Z", assets=[
             dict(name=name, state="uploaded", size=len(data), digest="sha256:" + sync.digest(data))
             for name, data in self.contents.items()])
 
@@ -220,6 +221,80 @@ class PrivateSync(unittest.TestCase):
         (self.profile / "outputs" / sync.V11 / "joint_head.safetensors").unlink()
         with self.assertRaisesRegex(ValueError, "Missing"):
             sync.inventory(self.root, [self.profile], sync.B1K)
+
+    def test_latest_verified_selection_with_pagination(self):
+        self.remote.interrupt = False
+        sync.upload(self.root, self.files, self.raw)
+        valid = self.remote.view()
+        bad = dict(valid, id=924, published_at="2026-12-22T00:00:00Z", assets=[])
+        old = dict(valid, published_at="2026-01-01T00:00:00Z", tag_name="nyx-v2-" + "0" * 24)
+        pages = [[dict(bad, draft=True), dict(bad, prerelease=True), bad] +
+                 [dict(bad, tag_name="v1")] * 97, [old, valid]]
+        with patch.object(sync, "api", side_effect=pages) as api:
+            receipt = {}
+            self.assertEqual(restore.restore(self.dest, receipt=receipt), sync.B1K)
+            self.assertTrue(api.call_args.args[0].endswith("&page=2"))
+            self.assertEqual(receipt["tag"], valid["tag_name"])
+
+    def test_incomplete_or_corrupt_release_not_selected(self):
+        self.remote.interrupt = False
+        sync.upload(self.root, self.files, self.raw)
+        self.dest.mkdir()
+        valid = self.remote.view()
+        for what in ["missing", "digest", "starter", "short", "extra"]:
+            bad = self.remote.view()
+            parts = bad["assets"]
+            if what == "missing":
+                del parts[0]
+            elif what == "extra":
+                parts.append(parts[0])
+            elif what == "starter":
+                parts[0]["state"] = "starter"
+            elif what == "short":
+                parts[0]["size"] -= 1
+            else:
+                parts[-1]["digest"] = "sha256:" + "0" * 64
+            with patch.object(sync, "api", return_value=[bad]), self.assertRaisesRegex(ValueError, "No complete"):
+                restore.select_backup(self.dest, "latest")
+            with patch.object(sync, "api", return_value=bad), self.assertRaisesRegex(ValueError, "Invalid requested"):
+                restore.select_backup(self.dest, valid["tag_name"])
+
+    def test_retry_after_connection_failure_uses_exact_tag(self):
+        self.remote.interrupt = False
+        sync.upload(self.root, self.files, self.raw)
+        with patch.object(restore, "ensure_library", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            restore.restore(self.dest, receipt={})
+        with self.assertRaisesRegex(ValueError, "in progress"):
+            restore.restore(self.dest, "nyx-v2-" + "f" * 24, receipt={})
+        with patch.object(sync, "api", wraps=self.remote.api) as api:
+            self.assertEqual(restore.restore(self.dest, receipt={}), sync.B1K)
+            api.assert_called_once_with(sync.API + "/releases/tags/" + self.remote.tag)
+
+    def test_completed_install_records_release_and_preserves_it_on_restart(self):
+        self.remote.interrupt = False
+        sync.upload(self.root, self.files, self.raw)
+        installed = self.root.parent / "checkout/.nyx"
+        installed.mkdir(parents=True)
+        config = installed / "install.json"
+        self.enterContext(patch.multiple(install, BASE=installed, CONFIG=config))
+        self.enterContext(patch("sys.argv", ["install.py", "--port", "8899", "--github-release", "latest"]))
+        self.enterContext(patch.object(install, "folder", return_value=self.dest))
+        self.enterContext(patch.object(install, "setup_data", return_value={"root": str(self.dest)}))
+        self.enterContext(patch.object(install, "check_port", return_value=8899))
+        self.enterContext(patch.object(install.build, "main", side_effect=[InterruptedError, None, None]))
+        self.enterContext(patch.dict("os.environ"))
+        with self.assertRaises(InterruptedError):
+            install.main()
+        lock = self.dest / ".nyx-restore-v2.tag"
+        self.assertEqual(lock.read_text(), self.remote.tag)
+        self.assertFalse(config.exists())
+        with patch.object(sync, "api", wraps=self.remote.api) as api:
+            for _ in range(2):
+                api.reset_mock()
+                install.main()
+                api.assert_called_once_with(sync.API + "/releases/tags/" + self.remote.tag)
+                self.assertEqual(json.loads(config.read_bytes())["backup_tag"], self.remote.tag)
+                self.assertFalse(lock.exists())
 
     def test_conflicting_profiles(self):
         self.write("data/nyx/assets/datasets/uploads/file.jsonl", b"different")

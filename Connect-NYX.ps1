@@ -3,11 +3,14 @@
 [CmdletBinding()]
 param([string]$Folder = (Get-Location).Path)
 $ErrorActionPreference = 'Stop'
-$branch = 'consolidation/standalone'
+$branch = 'main'
+$legacy = 'consolidation/standalone'
 $url = 'https://github.com/M0stafaAhmed/Nyx-Reloaded.git'
 $before = '74be2295d8c20001e3b5f1a4c3c8a0446cd8661c'
 $fixed = 'ca3e2c6922c2dcbb0e2c73370835a9831ef0c867'
 $connected = '44f3abd90ebcde08c23076cc19c73925b4f13351'
+$recent = '63f74b8d4626b04040831f6ba11dc1431a5c945c'
+$prior = '1acc0ea2ac91fd8526b25713241e4f7ff7ea2c08'
 $root = (Get-Item -LiteralPath $Folder -Force).FullName
 function Invoke-NyxGit {
     & git @args
@@ -22,7 +25,11 @@ function Assert-NyxPath([string]$Path) {
 foreach ($key in 'GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY') {
     if (Test-Path "Env:$key") { throw "Open a fresh PowerShell session without $key." }
 }
-Get-Command git -CommandType Application -ErrorAction Stop | Out-Null
+if (!(Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+    $portable = Join-Path $root '.nyx-tools/git-e9a9cad9be79/cmd/git.exe'
+    if (!(Test-Path -LiteralPath $portable -PathType Leaf)) { throw 'Git not found.' }
+    $env:PATH = (Split-Path $portable) + ';' + $env:PATH
+}
 Push-Location -LiteralPath $root
 try {
     foreach ($path in '.', 'standalone', 'Sync-NYX.ps1', 'standalone/github_sync.py', 'Install-NYX.ps1') {
@@ -31,14 +38,30 @@ try {
     $dest = Join-Path $root '.git'
     if (Test-Path -LiteralPath $dest) {
         # Existing checkouts and worktrees keep their metadata and index.
-        if ((Invoke-NyxGit branch --show-current) -cne $branch -or
+        $current = Invoke-NyxGit branch --show-current
+        if ($current -cnotin @($branch, $legacy) -or
             (Invoke-NyxGit remote get-url origin) -notin @($url, $url.Substring(0,$url.Length-4), 'git@github.com:M0stafaAhmed/Nyx-Reloaded.git')) {
             throw 'Different origin or branch. Existing repository preserved.'
         }
         if (Invoke-NyxGit status --porcelain=v1 --untracked-files=no) {
             throw 'Local tracked edits found. Existing checkout preserved.'
         }
-        Invoke-NyxGit pull --ff-only origin $branch
+        $spec = 'refs/heads/main:refs/remotes/origin/main'
+        $specs = @(Invoke-NyxGit config --get-all remote.origin.fetch)
+        if (!($specs -match '^\+?refs/heads/(main|\*):refs/remotes/origin/\1$')) {
+            Invoke-NyxGit remote set-branches --add origin main
+        }
+        Invoke-NyxGit fetch --no-tags origin $spec
+        Invoke-NyxGit merge-base --is-ancestor HEAD origin/main
+        if ($current -ceq $legacy) {
+            if (Invoke-NyxGit branch --list main) {
+                Invoke-NyxGit merge-base --is-ancestor main origin/main
+                Invoke-NyxGit checkout --no-overwrite-ignore main
+            } else {
+                Invoke-NyxGit checkout --no-overwrite-ignore -b main origin/main
+            }
+        }
+        Invoke-NyxGit merge --ff-only --no-overwrite-ignore origin/main
         Invoke-NyxGit branch "--set-upstream-to=origin/$branch" $branch
     } else {
         $parent = (Get-Item -LiteralPath $root).Parent
@@ -75,7 +98,7 @@ try {
                     Assert-NyxPath $name
                     $hash = Invoke-NyxGit @repo hash-object --no-filters -- $name
                     $matchesSource = $false
-                    foreach ($version in $before, $fixed, $connected) {
+                    foreach ($version in $before, $fixed, $connected, $recent, $prior) {
                         $old = Invoke-NyxGit @repo ls-tree $version -- $name
                         if ($old -and $hash -eq ($old -split '\s+')[2]) {
                             $matchesSource = $true

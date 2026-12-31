@@ -1,8 +1,8 @@
 # Fresh Windows bootstrap. Download this file outside the target checkout.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Revision,
-    [Parameter(Mandatory)][ValidatePattern('^nyx-v2-[a-f0-9]{24}$')][string]$Tag,
+    [ValidatePattern('^(latest|[a-f0-9]{40})$')][string]$Revision = 'latest',
+    [ValidatePattern('^(latest|nyx-v2-[a-f0-9]{24})$')][string]$Tag = 'latest',
     [int]$Port = 8899,
     [switch]$NoStart
 )
@@ -16,7 +16,7 @@ $root = if (Test-Path -LiteralPath 'D:\') { 'D:\NYX' } else { Join-Path $env:USE
 $parent = Join-Path $root 'source'
 $target = Join-Path $parent 'NYX-Windows'
 $url = 'https://github.com/M0stafaAhmed/Nyx-Reloaded.git'
-$branch = 'consolidation/standalone'
+$branch = 'main'
 foreach ($directory in $root,(Join-Path $root 'models'),$parent,$target) {
     if (Test-Path -LiteralPath $directory) {
         $item = Get-Item -Force -LiteralPath $directory
@@ -32,30 +32,30 @@ if (!(Test-Path -LiteralPath $target)) {
     $tmp = Join-Path $parent ('.nyx-setup-' + [guid]::NewGuid().ToString('N'))
     [void](New-Item -ItemType Directory -Path $tmp)
     try {
-        $scripts = Join-Path $tmp 'standalone/windows'
-        [void][IO.Directory]::CreateDirectory($scripts)
-        $pins = @{
-            'tools.ps1' = 'f882924a7b7741d3ce4fa4960c6db9b3b901ed282f693a42808c67d1231d9510'
-            'tools.json' = '8d87d23540fe0ec223b03fc6781f664d8992f7257daff49c591f0bfccb0d33ee'
+        # Only the bootstrap dependency is pinned. Git resolves the branch once per clone.
+        $gitSha = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
+        $gitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip'
+        $NyxTools = Join-Path $tmp '.nyx-tools'
+        $gitDir = Join-Path $NyxTools ("git-" + $gitSha.Substring(0,12))
+        $zip = Join-Path $tmp 'git.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri $gitUrl -OutFile $zip
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $gitSha) {
+            throw 'Unexpected portable Git checksum.'
         }
-        foreach ($name in $pins.Keys) {
-            $file = Join-Path $scripts $name
-            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/$Revision/standalone/windows/$name" -OutFile $file
-            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $pins[$name]) {
-                throw "Unexpected bootstrap file: $name"
-            }
-        }
-        if ($PSVersionTable.Platform -ne 'Unix') {
-            Unblock-File -LiteralPath (Join-Path $scripts 'tools.ps1')
-        }
-        . (Join-Path $scripts 'tools.ps1')
-        Install-NyxTool 'git'
-        $git = Get-NyxToolPath 'git'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $gitDir)
+        $git = Join-Path $gitDir 'cmd/git.exe'
+        if (!(Test-Path -LiteralPath $git -PathType Leaf)) { throw 'Portable Git executable missing.' }
+        [IO.File]::WriteAllText((Join-Path $gitDir '.nyx-sha256'), $gitSha)
         $code = Join-Path $tmp 'code'
         & $git -c core.longpaths=true clone --single-branch --no-tags --no-checkout --branch $branch $url $code
         if ($LASTEXITCODE -ne 0) { throw 'Download failed. Rerun the bootstrap.' }
+        if ($Revision -eq 'latest') {
+            $Revision = & $git -C $code rev-parse --verify "refs/remotes/origin/$branch"
+            if ($LASTEXITCODE -ne 0 -or $Revision -notmatch '^[a-f0-9]{40}$') { throw 'Missing branch head.' }
+        }
         & $git -C $code merge-base --is-ancestor $Revision HEAD
-        if ($LASTEXITCODE -ne 0) { throw 'Revision not found on the NYX standalone branch.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Revision not found on main.' }
         & $git -C $code config --local core.autocrlf false
         if ($LASTEXITCODE -ne 0) { throw 'Could not configure Git text handling.' }
         & $git -C $code -c core.longpaths=true switch -c nyx-install $Revision
@@ -66,6 +66,8 @@ if (!(Test-Path -LiteralPath $target)) {
         if ($LASTEXITCODE -ne 0) { throw 'Tracking setup failed.' }
         & $git -C $code config --local pull.ff only
         if ($LASTEXITCODE -ne 0) { throw 'Could not configure fast-forward updates.' }
+        & $git -C $code config --local nyx.bootstrapRevision $Revision
+        if ($LASTEXITCODE -ne 0) { throw 'Could not record the selected revision.' }
         [IO.Directory]::Move($NyxTools, (Join-Path $code '.nyx-tools'))
         [IO.Directory]::Move($code, $target)
     } finally {
@@ -77,8 +79,20 @@ $git = Join-Path $target '.nyx-tools/git-e9a9cad9be79/cmd/git.exe'
 if (!(Test-Path -LiteralPath $git -PathType Leaf) -or !(Test-Path -LiteralPath (Join-Path $target '.git') -PathType Container)) {
     throw "Existing folder preserved. Expected a NYX Windows Git installation in $target."
 }
+$origin = & $git -C $target remote get-url origin
+if ($LASTEXITCODE -ne 0 -or $origin -ne $url) { throw 'Unexpected checkout origin. Folder preserved.' }
+$current = & $git -C $target branch --show-current
+if ($LASTEXITCODE -ne 0 -or $current -cne $branch) { throw 'Unexpected checkout branch. Folder preserved.' }
+if ($Revision -eq 'latest') {
+    $Revision = & $git -C $target config --local --get nyx.bootstrapRevision
+    if ($LASTEXITCODE -ne 0 -or $Revision -notmatch '^[a-f0-9]{40}$') {
+        throw 'Existing checkout preserved. Use Install-NYX.ps1 there or Start-NYX.ps1 after setup.'
+    }
+    Write-Host "NYX | Reusing original checkout. No in-place update."
+}
 $head = & $git -C $target rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $head -ne $Revision) { throw 'Existing source revision preserved.' }
+Write-Host "NYX | $branch at $head"
 $changes = & $git -C $target status --porcelain=v1 --untracked-files=no
 if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Check local edits before continuing.' }
 & (Join-Path $target 'Install-NYX.ps1') -FromGitHub -Tag $Tag -Port $Port -NoStart:$NoStart

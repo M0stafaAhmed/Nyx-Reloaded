@@ -43,37 +43,85 @@ def ensure_library(root):
     install.library_at(target)
 
 
-def restore(root, requested="latest", *, receipt=None):
-    sync.check_root(root)
-    sync.connect()
-    if requested == "latest":
-        release = sync.api(sync.API + "/releases/latest")
-    else:
-        require(re.fullmatch("nyx-v2-[0-9a-f]{24}", requested), "Invalid NYX release tag")
+TAG = re.compile(r"nyx-v2-[0-9a-f]{24}")
+
+
+def candidates(requested):
+    if requested != "latest":
+        require(TAG.fullmatch(requested), "Invalid NYX release tag")
         release = sync.api(sync.API + "/releases/tags/" + requested)
+        require(release["tag_name"] == requested, "Unexpected release returned for tag")
+        return [release]
+    # GitHub's latest badge can point to a different release or a different format.
+    releases = []
+    page = 1
+    while True:
+        endpoint = sync.API + "/releases?per_page=100" + (f"&page={page}" if page > 1 else "")
+        batch = sync.api(endpoint)
+        releases.extend(r for r in batch if TAG.fullmatch(r["tag_name"])
+                        and not r["draft"] and not r["prerelease"] and r["published_at"])
+        if len(batch) < 100:
+            break
+        page += 1
+    return sorted(releases, key=lambda r: (r["published_at"], r["id"]), reverse=True)
+
+
+def inspect_release(root, release):
     tag = release["tag_name"]
-    require(not release["draft"] and re.fullmatch("nyx-v2-[0-9a-f]{24}", tag)
-            and requested in ("latest", tag), "Expected a published NYX v2 release. Run the updated Sync-NYX.ps1 first.")
+    require(TAG.fullmatch(tag) and not release["draft"] and not release["prerelease"]
+            and release["published_at"], "Expected a published NYX v2 backup")
     remote = sync.assets(release)
+    require(len(remote) == len(release["assets"]) and sync.MANIFEST in remote,
+            "Duplicate assets or missing manifest")
     manifest = remote[sync.MANIFEST]
     require(0 < manifest["size"] < 16 * 1024**2, "Invalid manifest size")
-    root.mkdir(parents=True, exist_ok=True)
+    sync.check_asset(manifest, manifest["size"])
+    require(manifest["digest"][7:31] == tag[7:], "Manifest digest disagrees with tag")
     scratch = install.direct(root / (".restore-" + tag))
     scratch.mkdir(exist_ok=True)
     raw = get_asset(tag, manifest, scratch).read_bytes()
     require(sync.tag_for(raw) == tag, "Manifest does not match its release")
     rows, selected = sync.validate(raw)
+    total = sum(size for _, size, _ in rows)
+    count = (total + sync.PART - 1) // sync.PART
+    require(set(remote) == {sync.MANIFEST, *(sync.part_name(i) for i in range(count))},
+            "Missing or unexpected release parts")
+    for i in range(count):
+        sync.check_asset(remote[sync.part_name(i)], min(sync.PART, total - i * sync.PART))
+    return tag, remote, scratch, rows, selected, total, count
+
+
+def select_backup(root, requested):
+    for release in candidates(requested):
+        try:
+            return inspect_release(root, release)
+        except (ValueError, TypeError, KeyError) as exc:
+            if requested != "latest":
+                raise ValueError(f"Invalid requested release {requested}: {exc}") from exc
+            print(f"NYX | Skipping {release['tag_name']}: {exc}", flush=True)
+    raise ValueError("No complete compatible published NYX v2 backup found.")
+
+
+def restore(root, requested="latest", *, receipt=None):
+    sync.check_root(root)
+    sync.connect()
+    root.mkdir(parents=True, exist_ok=True)
+    # Keep the same release through download, build, profile import and retries.
+    lock = install.direct(root / ".nyx-restore-v2.tag")
+    if lock.exists():
+        saved = lock.read_text(encoding="ascii").strip()
+        require(TAG.fullmatch(saved) and requested in ("latest", saved),
+                "Another restore is in progress. Use its tag or a fresh data folder.")
+        requested = saved
+        print("NYX | Resuming private backup", saved)
+    tag, remote, scratch, rows, selected, total, count = select_backup(root, requested)
+    print("NYX | Selected private backup", tag, flush=True)
     profile_done = False
     for name, _, checksum in rows:
         if name == profile_transfer.KEY:
             profile_done = profile_transfer.already_imported(root / "data/nyx/studio.db", checksum)
             if not profile_done and receipt is not None:
                 receipt["profile"] = checksum
-    total = sum(size for _, size, _ in rows)
-    count = (total + sync.PART - 1) // sync.PART
-    require(len(remote) == count + 1, "Unexpected release contents")
-    for i in range(count):
-        sync.check_asset(remote[sync.part_name(i)], min(sync.PART, total - i * sync.PART))
     pending = []
     for name, size, checksum in rows:
         if name == profile_transfer.KEY and profile_done:
@@ -84,6 +132,18 @@ def restore(root, requested="latest", *, receipt=None):
                     "Different local file preserved: " + name)
         else:
             pending.append(name)
+    if receipt is not None:
+        if not lock.exists():
+            with tempfile.TemporaryDirectory(dir=root) as stage:
+                tmp = Path(stage) / "tag"
+                tmp.write_text(tag, encoding="ascii")
+                # Source and destination are on the same volume. Never replace a concurrent selection.
+                if os.name == "nt":
+                    tmp.rename(lock)  # Windows refuses an existing destination, even on exFAT.
+                else:
+                    os.link(tmp, lock)
+        require(lock.read_text(encoding="ascii").strip() == tag, "Backup selection changed")
+        receipt["tag"] = tag
     ensure_library(root)
     if not pending:
         print("NYX | Existing data matches", tag)

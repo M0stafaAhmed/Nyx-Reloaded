@@ -4,7 +4,7 @@ The standalone Git checkout or source ZIP provides the NYX program. The original
 
 ## Original workstation
 
-1. Stop training and close NYX before scanning. Run `git pull --ff-only` inside your connected `NYX-Windows` checkout on `consolidation/standalone`. Use the same revision on the target PC. No Git push is needed.
+1. Stop training and close NYX before scanning. Run `git pull --ff-only` inside your connected `NYX-Windows` checkout on `main`. Use the same revision on the target PC. No Git push is needed.
 2. Run `.\Sync-NYX.ps1`. A timestamped text file under `D:\NYX\logs` lists the relative destinations, sizes and local sources. Check the list and review your data and training metadata for sensitive information and transfer rights before typing `SYNC`. The list itself stays local.
 3. Sign into GitHub as M0stafaAhmed in the browser if prompted. The script creates `M0stafaAhmed/Nyx-Reloaded-Data` as a private repository with a README when missing. It refuses public destinations, forks or another owner. Keep the repository private and check its access list. Anyone granted read access can download these files. The assets are not client-side encrypted.
 4. Wait for **NYX | Verified private release** with a tag. This means the uploaded asset sizes and server SHA-256 digests matched, the release was published and the latest tag was read back. Rerun the same command after a connection failure. Identical inputs reuse verified parts. Uploads use the release ID directly. A matching empty draft left by an older sync can be reused after checking its identity and contents. A changed snapshot otherwise creates a new release and transfers the full set again. Earlier releases remain intact.
@@ -33,7 +33,11 @@ Without `-ChatProfile`, the first profile containing studio.db in the search ord
 
 ## New Windows PC
 
-For a fresh machine, use the verified `Restore-NYX.ps1` from the desired standalone commit outside the target directory. Supply its full commit SHA with `-Revision`, your private v2 release tag with `-Tag` and the desired port with `-Port`. The script prepares portable Git, creates a tracked checkout at `D:\NYX\source\NYX-Windows` (or under the Windows profile if D: is absent) and starts the same installer. It checks the pinned bootstrap files and stops on a different source revision or tracked local edits. Rerun the same command after an interruption. The data directory prompt defaults to the matching NYX root.
+Run the current `Restore-NYX.ps1` from the public NYX repository, outside the target folder. With no arguments it checks out the tip of `main`, configures fast-forward updates and uses port 8899. The source goes under `D:\NYX\source\NYX-Windows` (or the user profile if D: is absent). Use `-Revision` or `-Tag` only for an intentional version override on a fresh install.
+
+The installer checks the owner's private releases in descending publication order. It skips drafts, prereleases, unrelated tags and incompatible or incomplete v2 manifests and reports rejected v2 candidates. Each part must have the expected size, upload state and digest. The full download and each reconstructed file are checked before copying. A failed transfer stops the restore. Retry with the same data folder to use the recorded revision and tag, even if a new release appeared meanwhile. A completed installation keeps its selected backup and local messages. To restore a different snapshot, use a fresh checkout and data directory.
+
+For an existing standalone checkout, close NYX and run the new `Connect-NYX.ps1` from `main` with `-Folder` set to the existing source directory. It checks the remote, branch, tracked edits and commit ancestry before switching. The earlier branch remains available. Later updates use `git pull --ff-only`. Run `Start-NYX.ps1` for daily startup.
 
 On a fresh GitHub restore the launcher checks NVIDIA compute capability with nvidia-smi before fetching the private data. It selects cu128 for capability 10 or later and cu126 for older GPUs. Existing environments keep their build. Update the NVIDIA Windows driver first. A real CUDA kernel must run successfully before assisted startup. On first login use the original GitHub owner account for private downloads and complete local NYX account setup separately.
 

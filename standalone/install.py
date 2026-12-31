@@ -216,8 +216,15 @@ def main():
     receipt = {}
     if args.github_release:
         from standalone.github_restore import restore
-        previous = dict(previous, checkpoint=restore(root, args.github_release, receipt=receipt))
+        requested = args.github_release
+        if requested == "latest" and previous.get("backup_tag"):
+            requested = previous["backup_tag"]
+            print("NYX | Keeping installed backup", requested, "Use a fresh data root for a different snapshot.")
+        checkpoint = restore(root, requested, receipt=receipt)
+        previous = dict(previous, checkpoint=checkpoint, backup_tag=receipt["tag"])
     settings = setup_data(root, previous)
+    if "backup_tag" in previous:
+        settings["backup_tag"] = previous["backup_tag"]
     os.environ.setdefault("GOMAXPROCS", "2")
     os.environ.setdefault("GOMEMLIMIT", "2600MiB")
     os.environ.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
@@ -230,6 +237,10 @@ def main():
     with tempfile.NamedTemporaryFile(mode="w", dir=BASE, delete=False, encoding="utf8") as tmp:
         json.dump(dict(port=port, **settings), tmp, indent=2)
     Path(tmp.name).replace(CONFIG)
+    if "tag" in receipt:
+        lock = direct(root / ".nyx-restore-v2.tag")
+        if lock.is_file() and lock.read_text(encoding="ascii").strip() == receipt["tag"]:
+            lock.unlink()
 
 
 if __name__ == "__main__":
