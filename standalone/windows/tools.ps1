@@ -116,3 +116,67 @@ function Get-NyxCudaBuild([switch]$Detect) {
     Write-Host "NYX | Selected PyTorch build: $variant. The CUDA kernel probe still has to pass."
     return $variant
 }
+
+function Test-NyxLlamaCuda([string]$Server) {
+    if (!(Test-Path -LiteralPath $Server -PathType Leaf)) { return $false }
+    # PowerShell 5.1 wraps native stderr as ErrorRecords, even for normal device discovery.
+    $ErrorActionPreference = 'Continue'
+    $devices = @(& $Server --list-devices 2>&1)
+    $exitCode = $LASTEXITCODE
+    $cuda = @($devices | Where-Object { "$_" -match '^\s*CUDA[0-9]+:\s+\S' })
+    if ($exitCode -ne 0 -or !$cuda.Count) {
+        Write-Host "NYX | No CUDA device listed by $Server (exit $exitCode)"
+        return $false
+    }
+    foreach ($line in $cuda) { Write-Host "NYX | GGUF $line" }
+    return $true
+}
+
+function Get-NyxLlamaCuda([string]$Variant, [string]$Existing) {
+    # A working local CUDA build wins. Never change the user's original runtime.
+    if ($Existing -and (Test-NyxLlamaCuda $Existing)) { return $Existing }
+    $major = switch ($Variant) {
+        'cu128' { '13' }  # Blackwell-capable Windows build
+        'cu126' { '12' }  # Keep support for older cards
+        default { throw "Unknown NYX CUDA profile: $Variant" }
+    }
+    $name = "llamaCuda$major"
+    $runtime = "cudart$major"
+    Install-NyxTool $name
+    $server = Get-NyxToolPath $name
+    $dir = Split-Path $server
+    if (!(Test-Path -LiteralPath (Join-Path $dir 'ggml-cuda.dll') -PathType Leaf)) {
+        throw "Missing ggml-cuda.dll in $dir"
+    }
+    # Only the child needs these DLLs. Reuse a matching runtime before downloading.
+    $torch = Join-Path (Split-Path $NyxTools) ".nyx/venv-$Variant/Lib/site-packages/torch/lib"
+    $dlls = @("cudart64_$major.dll","cublas64_$major.dll","cublasLt64_$major.dll")
+    $source = $null
+    foreach ($candidate in @($dir,$torch)) {
+        $missing = @($dlls | Where-Object { !(Test-Path -LiteralPath (Join-Path $candidate $_) -PathType Leaf) })
+        if (!$missing.Count) { $source = $candidate; break }
+    }
+    if (!$source) {
+        Install-NyxTool $runtime
+        $source = Split-Path (Get-NyxToolPath $runtime)
+    }
+    # Keep DLLs next to this versioned server so Studio and its discovery subprocesses agree.
+    foreach ($dll in $dlls) {
+        $src = Join-Path $source $dll
+        $dest = Join-Path $dir $dll
+        if (!(Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing CUDA dependency: $src" }
+        if (!(Test-Path -LiteralPath $dest)) {
+            $temp = "$dest.$([guid]::NewGuid().ToString('N')).tmp"
+            try {
+                [IO.File]::Copy($src, $temp)
+                [IO.File]::Move($temp, $dest)
+            } finally {
+                if (Test-Path -LiteralPath $temp) { [IO.File]::Delete($temp) }
+            }
+        }
+    }
+    if (!(Test-NyxLlamaCuda $server)) {
+        throw "llama.cpp CUDA $major cannot see an NVIDIA GPU. Check the driver and CUDA DLLs. No CPU fallback."
+    }
+    return $server
+}

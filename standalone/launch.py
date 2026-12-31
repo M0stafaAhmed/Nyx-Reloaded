@@ -84,6 +84,7 @@ def main():
     mode.add_argument("--plain", action="store_true", help="Explicit UI-only smoke test without NYX selection")
     parser.add_argument("--restored", action="store_true")
     parser.add_argument("--llama-server", type=Path)
+    parser.add_argument("--prometheus-max-vram", action="store_true")
     parser.add_argument("--data-root", type=Path)
     parser.add_argument("--checkpoint")
     parser.add_argument("--port", type=int, default=8899)
@@ -99,6 +100,10 @@ def main():
     elif prefix != SANDBOX / "venv":
         parser.error("Run this with a candidate Python environment")
     env = environment(args.library, args.restored, args.llama_server, args.data_root, args.checkpoint)
+    if args.prometheus_max_vram:
+        if not args.llama_server or not args.data_root:
+            parser.error("MaxVRAM requires the installed GGUF runtime and data root")
+        env["NYX_PROMETHEUS_MAX_VRAM"] = "1"
     print("NYX profile", env["STUDIO_HOME"], flush=True)
     if args.llama_server:
         print("GGUF runtime", env["LLAMA_SERVER_PATH"], flush=True)

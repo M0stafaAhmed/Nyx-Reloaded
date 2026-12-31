@@ -19,6 +19,26 @@
     "sha256": "ca1bff5d8ead13c9f2ea404a176db46bd430704d5b5113734049fa365e7799e2",
     "exe": "node-v24.22.2-win-x64/node.exe"
   },
+  "cudart12": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13866/cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+    "exe": "cudart64_12.dll"
+  },
+  "cudart13": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13866/cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+    "exe": "cudart64_13.dll"
+  },
+  "llamaCuda12": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13866/llama-b13866-bin-win-cuda-12.4-x64.zip",
+    "sha256": "295fa03ca5633dbc8a4753300ce8651b0ab27cbedbb09b86c39fc180b5fd6549",
+    "exe": "llama-server.exe"
+  },
+  "llamaCuda13": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13866/llama-b13866-bin-win-cuda-13.5-x64.zip",
+    "sha256": "264032e907008e611cb29b7ad4ccd99ba047bdeabd097e1254bdf54ca747ec55",
+    "exe": "llama-server.exe"
+  },
   "llama": {
     "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13866/llama-b13866-bin-win-vulkan-x64.zip",
     "sha256": "614f8117ead56112ba0477da39c6bd27530b65537a510ec38400de77aca94bf3",

@@ -3,7 +3,9 @@ param(
     [string]$Library = 'D:\NYX\library\AI\AI-Thinking',
     [int]$Port = 8899,
     [switch]$Restored,
-    [switch]$Plain
+    [switch]$Plain,
+    [ValidateSet('Default','CUDA','Vulkan')][string]$Backend = 'Default',
+    [switch]$MaxVRAM
 )
 $ErrorActionPreference = 'Stop'
 $ConfigPath = Join-Path $PSScriptRoot '.nyx\install.json'
@@ -24,6 +26,9 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.nyx\.nyx-installer')) {
             $Library = Join-Path $cfg.root 'library\AI\AI-Thinking'
         }
     }
+}
+if (!$Installed -and ($Backend -ne 'Default' -or $MaxVRAM)) {
+    throw 'Backend and MaxVRAM apply to an installed NYX session only. Omit -Plain and -Restored.'
 }
 $Python = Join-Path $PSScriptRoot '.nyx\venv\Scripts\python.exe'
 if (!(Test-Path -LiteralPath $Python -PathType Leaf)) {
@@ -57,6 +62,20 @@ if (!$Plain) {
         Write-Host 'NYX | Setup mode. Guided chat is OFF. Rerun Install-NYX.cmd to add your data.'
     } else {
         $ModeArgs = @('--library', $Library)
+    }
+    if ($Backend -ne 'Default') {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        if ($Backend -eq 'CUDA') {
+            $existing = if (!$cfg.portableLlama) { $Llama }
+            $Llama = Get-NyxLlamaCuda $env:NYX_CUDA_BUILD $existing
+        } else {
+            Install-NyxTool 'llama'
+            $Llama = Get-NyxToolPath 'llama'
+        }
+    }
+    if ($MaxVRAM) {
+        Write-Host 'NYX | Prometheus only: maximum GPU budget and automatic host overflow for this session.'
+        $ModeArgs += '--prometheus-max-vram'
     }
     $ModeArgs += @('--llama-server', $Llama)
     if ($Installed) {

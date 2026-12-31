@@ -10,6 +10,8 @@ Run `Restore-NYX.ps1` on a fresh PC or `./Install-NYX.ps1 -FromGitHub -Port 8899
 
 Download the [standalone ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/main.zip), extract it into a fresh short folder and launch `./Install-NYX.ps1`. See the [Windows setup and private model transfer guide](standalone/INSTALL.md) first. `./Start-NYX.ps1` reuses the chosen port and data folder. The optional local export helper prepares the private library snapshot, merged Decision checkpoint and GGUF without uploading them.
 
+Use `.\Start-NYX.ps1 -Backend CUDA -MaxVRAM` for an [optional CUDA session](standalone/INSTALL.md#windows-cuda-upgrade). Starting without flags keeps the installed GGUF runtime and model settings.
+
 NYX is an independent custom build of Unsloth Studio. The browser About page links to the pinned upstream source, the NYX source and license information.
 
 ## Windows backup and standalone test

@@ -1,6 +1,6 @@
 # NYX on a second Windows PC
 
-This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and driver, Vulkan support, Windows PowerShell 5.1 and enough free space for the build, downloads and a second copy of the selected models. Internet is required for the first build. No preinstalled Git, Python, Node, uv or stock Studio is required. This installer does not install device drivers or change the system PATH.
+This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and current driver, Vulkan support for the default portable server, Windows PowerShell 5.1 and enough free space for the build, downloads and a second copy of the selected models. Internet is required for the first build. No preinstalled Git, Python, Node, uv or stock Studio is required. This installer does not install device drivers or change the system PATH.
 
 For an automatic restore on a fresh PC, see the [GitHub transfer guide](GITHUB-TRANSFER.md).
 
@@ -24,10 +24,29 @@ Choose an unused folder on a trusted drive outside Git. The script lists merged 
 
 The pack contains a shallow Git snapshot of the required AI-Thinking revision and its tracked files, selected model assets and a marker. Keep the whole folder including hidden files private. Do not commit it or send it to a public repository. The exporter writes a new local folder only. It excludes the original Git remote, previous revisions, chats, logins, old environments and training datasets. Keep the [separate backup](RECOVERY.md) for history and recovery. Training from the original base requires the full base model folder and datasets separately.
 
+## Windows CUDA upgrade
+
+Stop NYX and fast-forward the existing checkout on main. Select a runtime per session. A working installation needs no rebuild, profile restore or new model download.
+
+| PowerShell command | GGUF runtime | Prometheus memory policy |
+| --- | --- | --- |
+| `.\Start-NYX.ps1` | Original configured server | Saved settings |
+| `.\Start-NYX.ps1 -Backend CUDA` | CUDA | Saved settings |
+| `.\Start-NYX.ps1 -Backend CUDA -MaxVRAM` | CUDA | Maximum GPU budget with host overflow |
+| `.\Start-NYX.ps1 -Backend Vulkan` | Portable Vulkan | Saved settings |
+
+`-MaxVRAM` can also be used on its own with the configured server. These options apply only to an installed session. Omit them on the next start to restore the original behavior. The CUDA server and its dependencies are downloaded only when requested.
+
+With `-Backend CUDA`, the launcher checks the PyTorch environment and the GGUF server separately. On the cu128 profile it selects llama.cpp b13866 CUDA 13.5 for Blackwell. Use a current NVIDIA driver with CUDA 13 support. The cu126 profile uses the CUDA 12.4 build for older devices. The portable server reuses matching local runtime libraries before downloading a separate DLL archive. Both downloads together are about 627 MiB on a fresh cu128 installation.
+
+When using both switches, look for `NYX | GGUF` and a CUDA device name at startup. Load `Prometheus.gguf` and look for `NYX | Prometheus GPU weights` to check actual placement. The displayed host figure estimates the portion of the model in system memory. Windows, Python, cache and active conversations also consume RAM. The server log lives under `data/nyx/logs/llama-server` in the data folder.
+
+With `-MaxVRAM`, Prometheus loads use Auto with the maximum VRAM budget, a safety reserve and one slot when concurrency was left at its default. Explicit context length and explicit concurrency are preserved. Smaller contexts leave more space for model layers. Saved manual layer counts and device placement are bypassed for this model at runtime. Other models retain their placement settings. An explicit CUDA launch stops if the server cannot see a CUDA device. MaxVRAM stops the load when the model reports zero GPU weights.
+
 ## Storage and recovery
 
-- Source-local `.nyx-tools` contains the portable tools and downloaded archives. SHA-256 pins are in [tools.json](windows/tools.json). The Node pin matches the project's prebuilt manifest. MinGit, uv and the optional Vulkan llama.cpp archive use their GitHub release asset digests. uv provisions its managed Python 3.12.16. Existing compatible Studio cache entries remain read-only.
+- Source-local `.nyx-tools` contains the portable tools and downloaded archives. SHA-256 pins are in [tools.json](windows/tools.json). The Node pin matches the project's prebuilt manifest. MinGit, uv and the Windows CUDA archives use their GitHub release asset digests. uv provisions its managed Python 3.12.16. Existing compatible Studio cache entries remain read-only.
 - Source-local `.nyx` contains environments, build markers and `install.json`. Do not move a built environment to another PC. Re-extract into a new folder for a different source version. The installer refuses to convert an existing manual build.
-- Under the chosen data root, NYX uses `models`, `library\AI\AI-Thinking`, and a persistent `data\nyx` profile with `outputs` for merged runs. The training, backup, runtime and log directories are reserved separately. The installer leaves `data\studio` and the original user profile alone. Existing `runtime\llama.cpp\llama-server.exe` is used when present. Otherwise a pinned Vulkan build is prepared privately.
+- Under the chosen data root, NYX uses `models`, `library\AI\AI-Thinking`, and a persistent `data\nyx` profile with `outputs` for merged runs. The training, backup, runtime and log directories are reserved separately. The installer leaves `data\studio` and the original user profile alone. By default the installer keeps the original local server or provisions portable Vulkan. For `-Backend CUDA`, a configured local server is reused if it lists a CUDA device. Otherwise NYX prepares its own pinned CUDA build. The previous runtime and any Vulkan archives are left intact.
 - On interruption, rerun Install-NYX.cmd from the same folder. Select the same data root and pack. Completed tools and the finished wheel are reused. CUDA setup retries missing packages. A corrupted archive, unknown environment, invalid method snapshot, unavailable port or failed CUDA probe stops setup. Check the console before retrying. Do not erase the working installation.
 - This is a source installer with network downloads. The Windows GPU and actual checkpoint still require acceptance on the target machine. Technical package names, compatibility identifiers, license notices and references to upstream providers remain intact.

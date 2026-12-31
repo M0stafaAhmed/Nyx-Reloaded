@@ -3,7 +3,7 @@
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.inference import llama_server_preempt as _preempt
-from core.inference import pc_restart_guard
+from core.inference import pc_restart_guard, nyx_cuda
 from core.inference import usage_cap
 import ast
 import atexit
@@ -46494,6 +46494,10 @@ class LlamaCppBackend:
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
+        _nyx_cuda = nyx_cuda.managed(intent)
+        if _nyx_cuda:
+            intent = nyx_cuda.auto_intent(intent)
+            logger.info("NYX | Prometheus Auto, maximum GPU budget with runtime headroom")
         _load_entry_epoch = self._unload_epoch
         self._restart_guard_intent = intent
         download_cancel_event = (
@@ -46662,7 +46666,8 @@ class LlamaCppBackend:
                     "Unsloth optimized llama.cpp is updating; try again in a moment."
                 )
 
-            intent = self._preserve_cpu_fallback_intent(intent)
+            if not _nyx_cuda:
+                intent = self._preserve_cpu_fallback_intent(intent)
             tensor_parallel = intent.tensor_parallel
             gpu_memory_mode = intent.gpu_memory_mode
             gpu_layers = intent.gpu_layers
@@ -46723,7 +46728,8 @@ class LlamaCppBackend:
                 )
 
             # Resolved once so ranking, fitting and the duplicate check agree.
-            _vram_frac = _active_vram_fraction()
+            # The native fitter still reserves Windows allocations, KV, work buffers and its safety floor.
+            _vram_frac = 1.0 if _nyx_cuda else _active_vram_fraction()
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
             _cuda_own_context_mib = 0
             _cuda_fit_raise_mib = 0.0
@@ -62482,7 +62488,10 @@ class LlamaCppBackend:
                     "LLAMA_ARG_EMBEDDINGS",
                 ):
                     env.pop(_pooling_var, None)
-                if gpu_memory_mode == "manual":
+                if _nyx_cuda:
+                    for key in self._CPU_FALLBACK_MAIN_PLACEMENT_ENV_VARS:
+                        env.pop(key, None)
+                elif gpu_memory_mode == "manual":
                     self._clear_manual_placement_env(env)
                 # Use the _mem_settings snapshot, not live toggles, or env and argv diverge.
                 _mem_scrubbed = scrub_memory_env(env, _mem_settings)
@@ -67593,6 +67602,15 @@ class LlamaCppBackend:
                     "Load cancelled after llama-server became healthy; unwinding"
                 )
                 return False
+            if _nyx_cuda and not _as_auto_silent:
+                try:
+                    message = nyx_cuda.report(
+                        self._weight_placement, self._gpu_offload_layers, self._gpu_backend_unavailable
+                    )
+                except RuntimeError as exc:
+                    _cleanup_cancelled_load(str(exc))
+                    raise
+                print(message, flush = True)
             if _replan_for_cpu:
                 logger.warning(
                     "llama.cpp found no usable GPU, so the GPU plan of this load does not hold. "
@@ -68306,7 +68324,11 @@ class LlamaCppBackend:
         if self._binary_changed_since_launch():
             logger.info("llama-server selection changed since launch; forcing a reload")
             return False
-        intent = self._preserve_cpu_fallback_intent(intent, source_matches = True)
+        _nyx_cuda = nyx_cuda.managed(intent)
+        if _nyx_cuda:
+            intent = nyx_cuda.auto_intent(intent)
+        else:
+            intent = self._preserve_cpu_fallback_intent(intent, source_matches = True)
         if _metal_device_is_paravirtual():
             (
                 _pv_mode,
@@ -68353,7 +68375,9 @@ class LlamaCppBackend:
         _launched_frac = self._vram_fraction_launched
         # An in-flight load's budget was captured under the lock and may disagree with a fresh read.
         _pending_frac = self._vram_fraction_pending
-        _active_frac = _pending_frac if _pending_frac is not None else _active_vram_fraction()
+        _active_frac = _pending_frac if _pending_frac is not None else (
+            1.0 if _nyx_cuda else _active_vram_fraction()
+        )
         if _launched_frac is not None and float(_launched_frac) != _active_frac:
             logger.info("VRAM budget changed since launch; forcing a reload")
             return False
