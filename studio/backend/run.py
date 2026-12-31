@@ -209,7 +209,7 @@ def _install_uvicorn_startup_log_rewrite(bind_host: str) -> None:
     new_suffix = "(To stop: press Ctrl+C -- on macOS, Control+C not Command+C)"
     old_suffix_re = re.compile(r"\(Press CTRL\+C to quit\)")
     old_prefix = "Uvicorn running on "
-    new_prefix = "Unsloth Studio running on "
+    new_prefix = "NYX running on " if os.getenv("NYX_STANDALONE") == "1" else "Unsloth Studio running on "
 
     def _rewrite(text: str) -> str:
         if text.startswith(old_prefix):
@@ -591,7 +591,7 @@ def _tool_policy_notice(host: str, secure: bool, enable_tools: "Optional[bool]")
         return "Server-side tools are DISABLED (--disable-tools)."
     if enable_tools is None:
         return (
-            "Server-side tools follow each request's enable_tools; the Unsloth UI's "
+            "Server-side tools follow each request's enable_tools; the web UI's "
             "tool toggles decide. Pass --enable-tools to force them on for every "
             "request."
         )
@@ -2706,6 +2706,7 @@ def run_server(
 
     if not silent:
         print(
+            "Loading NYX..." if os.getenv("NYX_STANDALONE") == "1" else
             "Loading Unsloth Studio, please wait... (this can take a few minutes)",
             flush = True,
         )
@@ -2772,6 +2773,8 @@ def run_server(
         abort_if_own_studio = not api_only
     port = _resolve_port(host, port, avoid_own_studio = abort_if_own_studio)
     if port != original_port:
+        if os.getenv("NYX_STANDALONE") == "1":
+            raise SystemExit(f"NYX port {original_port} became unavailable. Choose another port.")
         blocker = _get_pid_on_port(original_port)
         if not silent:
             print("")

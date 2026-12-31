@@ -85,7 +85,10 @@ def llama_cpp_only(name: Any) -> bool:
 def get_enabled() -> bool:
     if enabled_locked():
         return False
-    return _owner_setting(ENABLED_KEY) is True
+    enabled = _owner_setting(ENABLED_KEY)
+    if enabled is None and _env("NYX_STANDALONE") == "1" and _env("NYX_INITIAL_DECISION"):
+        return True
+    return enabled is True
 
 
 def get_model() -> str:
@@ -94,6 +97,10 @@ def get_model() -> str:
     from core.systemone.catalog import CHECKPOINTS, fine_tune, parse_connection
 
     stored = _owner_setting(MODEL_KEY)
+    if stored is None and _env("NYX_STANDALONE") == "1":
+        initial = _env("NYX_INITIAL_DECISION")
+        if initial.startswith("clef-ft:") and fine_tune(initial) is not None:
+            return initial
     if stored in CHECKPOINTS or parse_connection(stored):
         return stored
     if isinstance(stored, str) and fine_tune(stored) is not None:

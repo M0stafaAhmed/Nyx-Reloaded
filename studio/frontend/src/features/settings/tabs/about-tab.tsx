@@ -143,6 +143,22 @@ export function AboutTab() {
         </Button>
       </header>
 
+      <section aria-label="NYX" className="flex items-center gap-4 rounded-xl border p-4">
+        <img src="/nyx.svg" width={48} height={48} alt="" />
+        <div>
+          <h2 className="font-heading text-lg font-semibold">NYX</h2>
+          <p className="text-sm text-muted-foreground">
+            NYX is an independent custom build of{" "}
+            <a className="underline" href="https://github.com/unslothai/unsloth/tree/a80044a2ee9df5dda3ad282e4c84a9361ae2cf54" target="_blank" rel="noopener noreferrer">
+              Unsloth Studio
+            </a>{" "}with integrated Decision training and guided chat.
+          </p>
+          <a className="text-xs underline" href="https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/consolidation/standalone" target="_blank" rel="noopener noreferrer">
+            NYX source code
+          </a>
+        </div>
+      </section>
+
       <StudioVersionSection
         desktopAppVersion={desktopAppVersion}
         versions={studioVersions}
@@ -213,7 +229,7 @@ export function AboutTab() {
         </SettingsRow>
         <SettingsRow label={t("settings.about.releaseNotes")}>
           <a
-            href="https://unsloth.ai/docs/new/changelog"
+            href="https://github.com/M0stafaAhmed/Nyx-Reloaded/commits/consolidation/standalone/"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
@@ -225,7 +241,7 @@ export function AboutTab() {
         </SettingsRow>
         <SettingsRow label={t("settings.about.feedback")}>
           <a
-            href="https://github.com/unslothai/unsloth/issues"
+            href="https://github.com/M0stafaAhmed/Nyx-Reloaded/issues"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"

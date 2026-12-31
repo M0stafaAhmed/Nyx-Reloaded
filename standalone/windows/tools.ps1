@@ -1,0 +1,74 @@
+# Portable, per-checkout dependencies. No machine PATH changes.
+$NyxTools = Join-Path (Split-Path (Split-Path $PSScriptRoot)) '.nyx-tools'
+$NyxPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tools.json') -Raw | ConvertFrom-Json
+
+function Get-NyxToolPath([string]$Name) {
+    $pin = $NyxPins.$Name
+    $dir = Join-Path $NyxTools "$Name-$($pin.sha256.Substring(0,12))"
+    return Join-Path $dir $pin.exe
+}
+
+function Install-NyxTool([string]$Name) {
+    $pin = $NyxPins.$Name
+    $exe = Get-NyxToolPath $Name
+    $dir = Join-Path $NyxTools "$Name-$($pin.sha256.Substring(0,12))"
+    if (Test-Path -LiteralPath $dir) {
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
+            (Get-Content -LiteralPath "$dir/.nyx-sha256" -Raw).Trim() -ne $pin.sha256) {
+            throw "Unrecognized tool directory, preserved: $dir"
+        }
+        Write-Host "NYX | Reusing $Name"
+        return
+    }
+    $cache = Join-Path $NyxTools 'downloads'
+    [void][IO.Directory]::CreateDirectory($cache)
+    $zip = Join-Path $cache ([IO.Path]::GetFileName($pin.url))
+    $stage = Join-Path $NyxTools ([guid]::NewGuid().ToString('N'))
+    $partial = "$stage.part"
+    try {
+        if (!(Test-Path -LiteralPath $zip)) {
+            Write-Host "NYX | Downloading $Name"
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing -Uri $pin.url -OutFile $partial -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $pin.sha256) {
+                throw "Invalid download: $Name"
+            }
+            [IO.File]::Move($partial, $zip)
+        }
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $pin.sha256) {
+            throw "Incorrect SHA256. Check the cached archive: $zip"
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
+        $content = $stage
+        if (!(Test-Path -LiteralPath (Join-Path $stage $pin.exe) -PathType Leaf)) {
+            $nested = @(Get-ChildItem -LiteralPath $stage -Directory | Where-Object {
+                Test-Path -LiteralPath (Join-Path $_.FullName $pin.exe) -PathType Leaf
+            })
+            if ($nested.Count -ne 1) { throw "Unexpected archive contents: $Name" }
+            $content = $nested[0].FullName
+        }
+        [IO.File]::WriteAllText("$content/.nyx-sha256", $pin.sha256)
+        [IO.Directory]::Move($content, $dir)
+    } finally {
+        foreach ($temp in @($partial, $stage)) {
+            if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+        }
+    }
+}
+
+function Enable-NyxTools {
+    $paths = foreach ($name in @('git','node','uv')) {
+        $exe = Get-NyxToolPath $name
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Run Install-NYX.cmd to prepare $name" }
+        Split-Path $exe
+    }
+    $env:PATH = ($paths -join ';') + ';' + $env:PATH
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $NyxTools 'python'
+    $env:UV_LINK_MODE = 'copy'
+    $env:UV_PYTHON_PREFERENCE = 'only-managed'
+    $env:UV_NO_CONFIG = '1'
+    foreach ($key in @('UV_CACHE_DIR','PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX','UV_PYTHON')) {
+        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+    }
+}

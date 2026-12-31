@@ -24,7 +24,7 @@ def restored_profile():
     return studio
 
 
-def environment(library: Path | None, restored=False, llama_server=None):
+def environment(library: Path | None, restored=False, llama_server=None, data_root=None, checkpoint=None):
     if SANDBOX.is_symlink() or SANDBOX.resolve().parent != ROOT:
         raise RuntimeError("Refusing an external profile directory")
     home = SANDBOX / "home"
@@ -32,6 +32,13 @@ def environment(library: Path | None, restored=False, llama_server=None):
     for path in (home, studio.parent, studio, SANDBOX / "venv"):
         if path.is_symlink() or path.resolve() != path:
             raise RuntimeError(f"Refusing redirected path: {path}")
+    if data_root is not None:
+        if restored or not data_root.is_absolute() or data_root.is_relative_to(ROOT):
+            raise ValueError("Invalid installed profile root")
+        studio = data_root / "data/nyx"
+        for folder in (data_root, studio, studio / "outputs", data_root / "models"):
+            if not folder.is_dir() or folder.resolve() != folder:
+                raise ValueError(f"Missing or redirected NYX folder: {folder}")
     if restored:
         if not library:
             raise RuntimeError("Plain tests must use a disposable profile")
@@ -60,6 +67,13 @@ def environment(library: Path | None, restored=False, llama_server=None):
     )
     if library:
         env["NYX_METHOD_REPO"] = str(library.resolve())
+    if data_root is not None:
+        env["NYX_MODEL_DIRECTORY"] = str(data_root / "models")
+        if checkpoint:
+            run = studio / "outputs" / checkpoint
+            if not library or checkpoint.startswith(".") or run.parent != studio / "outputs" or run.resolve() != run:
+                raise ValueError("Invalid NYX checkpoint selection")
+            env["NYX_INITIAL_DECISION"] = "clef-ft:" + checkpoint
     return env
 
 
@@ -70,6 +84,8 @@ def main():
     mode.add_argument("--plain", action="store_true", help="Explicit UI-only smoke test without NYX selection")
     parser.add_argument("--restored", action="store_true")
     parser.add_argument("--llama-server", type=Path)
+    parser.add_argument("--data-root", type=Path)
+    parser.add_argument("--checkpoint")
     parser.add_argument("--port", type=int, default=8899)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535 or args.port == 8888:
@@ -83,8 +99,8 @@ def main():
         parser.error("Windows assisted chat requires the CUDA runtime. Use Start-NYX.ps1.")
     elif prefix != SANDBOX / "venv":
         parser.error("Run this with a candidate Python environment")
-    env = environment(args.library, args.restored, args.llama_server)
-    print("Studio profile", env["STUDIO_HOME"], flush=True)
+    env = environment(args.library, args.restored, args.llama_server, args.data_root, args.checkpoint)
+    print("NYX profile", env["STUDIO_HOME"], flush=True)
     if args.llama_server:
         print("GGUF runtime", env["LLAMA_SERVER_PATH"], flush=True)
     for path in (FRONTEND / "index.html", BACKEND / "run.py",
@@ -99,7 +115,7 @@ def main():
         # Validate method hashes on the pinned snapshot before serving.
         catalog_files(str(args.library.resolve()))
     else:
-        print("Plain chat smoke test. NYX selection is OFF.", flush=True)
+        print("NYX | Guided chat is OFF.", flush=True)
     Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
     # Use the new virtual environment for every child Python invocation.
     env["VIRTUAL_ENV"] = sys.prefix

@@ -15,8 +15,6 @@ import {
   type TokenResponse,
 } from "../login-client";
 import { Button } from "@/components/ui/button";
-import { MascotImg } from "@/components/mascot-img";
-import { pickHolidaySloth, useHolidayGreetings } from "@/features/holiday";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
 import { Label } from "@/components/ui/label";
@@ -66,9 +64,6 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const navigate = useNavigate();
   const { q } = useSearch({ strict: false });
   const isLoginMode = mode === "login";
-  const holiday = useHolidayGreetings();
-  const [holidaySloth] = useState(() => (holiday ? pickHolidaySloth(holiday) : null));
-  const loginSloth = isLoginMode ? holidaySloth : null;
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const loginMode = useLoginMode();
@@ -375,11 +370,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   return (
     <div className="w-full max-w-sm space-y-6">
       <div className="space-y-1.5 text-center">
-        <MascotImg
-          src={loginSloth ? `Sloth emojis/${loginSloth.sloth}` : "Sloth emojis/large sloth wave.png"}
-          className="mx-auto mb-2 h-20 w-20 object-contain"
-          style={loginSloth?.enlarge ? { scale: "1.15" } : undefined}
-        />
+        <img src="/nyx.svg" alt="NYX" className="mx-auto mb-2 h-20 w-20 object-contain" />
         <h2 className="text-[calc(1.5rem*var(--ui-font-scale,1))] font-semibold text-foreground">{title}</h2>
         <p className="text-muted-foreground">{subtitle}</p>
       </div>

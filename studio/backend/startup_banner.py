@@ -10,6 +10,8 @@ from utils.host_policy import is_wildcard_host, wildcard_loopback_host
 
 
 def _safe_print(text: str) -> None:
+    if os.environ.get("NYX_STANDALONE") == "1":
+        text = text.replace("🦥 Unsloth Studio", "NYX").replace("Unsloth Studio", "NYX").replace("Unsloth", "NYX")
     try:
         print(text)
     except UnicodeEncodeError:
@@ -181,6 +183,8 @@ def print_studio_access_banner(
                         secondary,
                     ),
                     style(
+                        "  Configure network sharing in Settings > Remote & LAN > LAN access."
+                        if os.environ.get("NYX_STANDALONE") == "1" else
                         "  To expose it, turn on Settings > Remote & LAN > LAN access, or "
                         f"relaunch with:  unsloth studio -H 0.0.0.0 -p {port}",
                         secondary,

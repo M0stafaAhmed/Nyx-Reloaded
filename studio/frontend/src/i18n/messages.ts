@@ -188,7 +188,16 @@ export function translate(
     return key;
   }
 
-  return interpolate(fallback, values);
+  // Brand the application before inserting user text. Retain attribution,
+  // provider and model names, technical identifiers and import formats.
+  if (key === "shell.brand" || key === "shell.product") return "NYX";
+  const upstream = /^(settings\.about\.license|hub\.|connectors\.|models\.|providers\.)/.test(key)
+    || /importFromUnsloth|importToUnsloth/.test(key);
+  const label = upstream ? fallback : fallback.replace(
+    /(?<![\w./-])Unsloth(?![\w/-]|\.[a-zA-Z]| (?:AI|Core|Docs|Hub|Zoo|optimized|Free|API|Cloud)\b)(?: Studio)?/g,
+    "NYX",
+  );
+  return interpolate(label.replaceAll("`unsloth studio update`", "Install-NYX.cmd"), values);
 }
 
 export function isSupportedLocale(value: unknown): value is Locale {

@@ -3,3 +3,4 @@
 *.tsx text eol=lf
 *.ps1 text eol=lf
 native_r4/*.json -text
+*.cmd text eol=crlf

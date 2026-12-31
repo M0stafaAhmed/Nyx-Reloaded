@@ -168,9 +168,9 @@ async function redirectToAuth(passwordChangeRequired = false): Promise<void> {
 }
 
 export const BACKEND_NOT_RUNNING_MESSAGE =
-  "Unsloth isn't running -- please relaunch it.";
+  "NYX isn't running -- please relaunch it.";
 export const BACKEND_NOT_ANSWERING_MESSAGE =
-  "Unsloth is running but did not answer in time. It may still be starting up. Please try again in a moment.";
+  "NYX is running but did not answer in time. It may still be starting up. Please try again in a moment.";
 
 let nativeHealthInflight: { port: number; probe: Promise<boolean> } | null = null;
 

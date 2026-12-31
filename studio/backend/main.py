@@ -990,7 +990,10 @@ def bootstrap_banner_lines(
     else:
         lines.append(f"    password: {password}")
         lines.append(f"    also saved to: {bootstrap_path}")
-    lines.append("    Open the Unsloth UI to sign in and change it.")
+    if os.getenv("NYX_STANDALONE") == "1":
+        lines.append("    Open NYX to sign in and change it.")
+    else:
+        lines.append("    Open the Unsloth UI to sign in and change it.")
     lines.append("=" * 60)
     return lines
 

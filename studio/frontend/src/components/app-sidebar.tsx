@@ -1290,7 +1290,7 @@ export function AppSidebar() {
       ? // The gate is all-or-nothing across mlx, mlx-lm and mlx-vlm, and a resolver
         chatOnlyDetail
         ? `Training needs MLX: ${chatOnlyDetail}. Run \`unsloth studio update\` to enable Train.`
-        : "Training needs MLX. Run `unsloth studio update` to enable Train."
+        : "Training needs MLX. Check your NYX installation."
       : chatOnlyReason === "no_torch"
         ? // `unsloth studio update` keeps no-torch. chatOnlyHint: a Mac the MLX wheels skip.
           chatOnlyHint
@@ -1299,7 +1299,7 @@ export function AppSidebar() {
             ? "Training was left out of this install (Chat only). Use Upgrade to full install in Settings to add it."
             : "Training was left out of this install (--no-torch). Reinstall without --no-torch to enable Train."
         : chatOnlyReason === "rosetta"
-        ? "Unsloth is running under Rosetta (x86_64 Python). Re-run the installer from a native arm64 terminal to enable training."
+        ? "NYX is running under Rosetta (x86_64 Python). Re-run the installer from a native arm64 terminal to enable training."
         : chatOnlyReason === "intel_mac"
         ? "Training needs Apple Silicon or a GPU. Intel Macs are chat-only."
         : chatOnlyReason === "torch_cpu_build" ||
@@ -6205,8 +6205,8 @@ export function AppSidebar() {
                 >
                   {/* Logo follows the UI font size at half rate. */}
                   <img
-                    src="/circle-logo-small.png"
-                    alt="Unsloth"
+                    src="/nyx.svg"
+                    alt="NYX"
                     className={cn(
                       "relative top-px -left-px shrink-0 rounded-full object-cover",
                       usesDesktopTitlebar
@@ -6215,7 +6215,7 @@ export function AppSidebar() {
                     )}
                   />
                   <span className="relative -top-px truncate font-heading text-[calc(13px+0.5rem*var(--ui-font-scale,1))] font-semibold tracking-[0em] leading-tight text-black dark:text-foreground dark:tracking-[0.02em]">
-                    unsloth
+                    NYX
                   </span>
                   <span className="nav-badge ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full border border-nav-beta-border px-[calc(5px*var(--ui-space-scale,1))] pt-[calc(3px*var(--ui-space-scale,1))] pb-[calc(2px*var(--ui-space-scale,1))] text-[calc(0.5rem*var(--ui-font-scale,1))] font-medium leading-none tracking-[0.04em] text-nav-fg-muted antialiased subpixel-antialiased shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_var(--background)]">
                     {t("shell.beta")}
@@ -7012,7 +7012,7 @@ export function AppSidebar() {
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-px leading-tight group-data-[collapsible=icon]:hidden">
                     <span className="truncate font-heading text-ui-13p5 tracking-[0.025em] dark:tracking-[0.04em] font-semibold text-nav-fg">{displayTitle}</span>
-                    <span className="truncate text-ui-11p5 tracking-nav text-muted-foreground">Unsloth</span>
+                    <span className="truncate text-ui-11p5 tracking-nav text-muted-foreground">NYX</span>
                   </div>
                 </SidebarMenuButton>
               )}

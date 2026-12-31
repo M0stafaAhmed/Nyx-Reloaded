@@ -17,22 +17,32 @@ def run(*args, cwd=ROOT):
     subprocess.run(args, cwd=cwd, check=True)
 
 
-def main():
+def main(*, installer=False):
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("Use Python 3.12 for this test build.")
-    if CANDIDATE.exists() or CANDIDATE.is_symlink():
+    marker = CANDIDATE / ".nyx-installer"
+    resume = installer and marker.is_file() and not marker.is_symlink()
+    if (CANDIDATE.exists() and not resume) or CANDIDATE.resolve() != CANDIDATE:
         raise SystemExit("Use a fresh clone. The existing .nyx directory will not be changed.")
-    if (APP / "node_modules").exists() or (APP / "dist").exists():
+    if not resume and ((APP / "node_modules").exists() or (APP / "dist").exists()):
         raise SystemExit("Use a fresh clone without frontend build output.")
     npm = shutil.which("npm")
     uv = shutil.which("uv")
     if not npm or not uv:
         raise SystemExit("Install Node/npm and uv first.")
-    CANDIDATE.mkdir()
-    run(npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=APP)
-    run(npm, "run", "build", cwd=APP)
+    if not resume:
+        CANDIDATE.mkdir()
+        if installer:
+            marker.touch(exist_ok=False)
     wheels = CANDIDATE / "wheels"
-    run(uv, "build", "--wheel", "--out-dir", wheels)
+    done = CANDIDATE / ".wheel-ready"
+    for path in (APP / "node_modules", APP / "dist", wheels, VENV, PYTHON, done):
+        if path.resolve() != path and os.name == "nt":
+            raise SystemExit(f"Refusing redirected build path: {path}")
+    if not (resume and done.is_file()):
+        run(npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=APP)
+        run(npm, "run", "build", cwd=APP)
+        run(uv, "build", "--wheel", "--out-dir", wheels)
     wheel, = wheels.glob("*.whl")
     with zipfile.ZipFile(wheel) as archive:
         for name in ("native_r4/chat.py", "native_r4/nyx_catalog.json", "native_r4/methods.json",
@@ -40,7 +50,10 @@ def main():
                      "studio/backend/core/training/decision_trainer.py",
                      "unsloth/_vendor/clef/joint_schema_model.py"):
             archive.getinfo(name)
-    run(uv, "venv", VENV, "--python", sys.executable)
+    if installer and not done.exists():
+        done.touch(exist_ok=False)
+    if not (resume and PYTHON.is_file()):
+        run(uv, "venv", VENV, "--python", sys.executable)
     if os.name == "nt":
         # Keep the bootstrap interpreter lightweight for backup and repair commands.
         run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py")

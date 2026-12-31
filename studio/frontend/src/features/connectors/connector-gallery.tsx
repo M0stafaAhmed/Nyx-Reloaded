@@ -70,7 +70,7 @@ export function TileSection({ title, tiles, quiet }: { title: string; tiles: rea
 }
 
 const UNSLOTH_APP = {
-  label: "Unsloth (this app)",
+  label: "NYX (this app)",
   description: "Ask it to load models, make images, train and export.",
 };
 

@@ -630,6 +630,8 @@ def omlx_model_dirs() -> list[Path]:
 
 def well_known_model_dirs() -> list[Path]:
     candidates: list[str | Path] = []
+    if is_owner_context() and os.environ.get("NYX_STANDALONE") == "1" and os.environ.get("NYX_MODEL_DIRECTORY"):
+        candidates.append(os.environ["NYX_MODEL_DIRECTORY"])
     candidates.extend(lmstudio_model_dirs())
     candidates.extend(ollama_model_dirs())
     candidates.extend(hermes_model_dirs())

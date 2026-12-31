@@ -2,9 +2,15 @@
 
 Standalone browser candidate on `consolidation/standalone`. Keep the verified Windows installation and `feature/native-r4` intact. This branch is for isolated tests. No migration, model activation, or database import happens during the build.
 
+## Install NYX on a new Windows PC
+
+Download the [standalone ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/consolidation/standalone.zip), extract it into a fresh short folder and launch **Install-NYX.cmd**. See the [Windows setup and private model transfer guide](standalone/INSTALL.md) first. **Start-NYX.cmd** reuses the chosen port and data folder. The optional local export helper prepares the private library snapshot, merged Decision checkpoint and GGUF without uploading them.
+
+NYX is an independent custom build of Unsloth Studio. The browser About page links to the pinned upstream source, the NYX source and license information.
+
 ## Windows backup and standalone test
 
-Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for inspection, backup, verified restore, launch and rollback. Start-NYX.ps1 -Restored uses the staged profile at D:\NYX\data\studio, the existing llama.cpp executable and port 8899. All other launches default to the disposable profile. The build does not migrate anything.
+Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for inspection, backup, verified restore, launch and rollback. Start-NYX.ps1 -Restored uses the staged profile at D:\NYX\data\studio, the existing llama.cpp executable and port 8899. Manual test builds without installer settings default to the disposable profile. The build does not migrate anything.
 
 ## What lives here
 
@@ -15,7 +21,7 @@ Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for i
 
 No checkout of Open WebUI, a separate Studio repository or a global Studio installation is required. The supported target here is browser + Python, not the upstream desktop shell. The browser update offer and instructions are removed, the Studio update status is disabled, and the bundled CLI refuses Studio updates. The retained upstream desktop and installer sources are not release targets.
 
-## Clean standalone build
+## Manual developer build
 
 Use a full, non-shallow clone in a **new** short directory. Install Git, Python 3.12, uv, Node 24 and npm 11.10+ first. Building downloads dependencies and requires several GB. Windows builds use PyTorch 2.11 with CUDA 12.6 for local Clef inference. The Linux smoke build uses CPU PyTorch. Supply llama-server separately for GGUF. Existing Windows builds upgrade the Decision environment on first assisted startup without rebuilding the UI or restoring the profile again.
 
