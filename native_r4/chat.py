@@ -80,22 +80,13 @@ def check_length(checkpoint, state, questions):
 
 def compact_question(checkpoint, state, method):
     """Keep the training wrapper and a verified description, even on overflow."""
-    sentences = re.split(r"(?<=[.?!])\s+", method.scope)
-    # A longer scope may contain only one sentence. Fall back to a word
-    # boundary inside it, never to the title or to a rewritten question.
-    words = sentences[0].split()
-    candidates = (" ".join(sentences[:n]) for n in range(len(sentences)-1, 0, -1))
-    prefixes = (" ".join(words[:n]) for n in range(len(words)-1, 0, -1))
-    for choices in (candidates, prefixes):
-        for scope in choices:
-            if not scope.startswith(method.title + ": "):
-                break
-            questions = {method.id: method_question(scope)}
-            try:
-                check_length(checkpoint, state, questions)
-                return questions
-            except TooLong:
-                continue
+    for scope in prep.shorter_scopes(method.title, method.scope):
+        questions = {method.id: method_question(scope)}
+        try:
+            check_length(checkpoint, state, questions)
+            return questions
+        except TooLong:
+            continue
     raise TooLong("no encoder room for method description")
 
 

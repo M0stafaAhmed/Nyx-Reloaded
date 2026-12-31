@@ -730,7 +730,9 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
             seed, check_stop, status, output_dir,
         )
         if len(eval_items) > EVAL_MAX:
-            raise ValueError("NYX validation exceeds native cap")
+            # NYX partitions source families before expanding each question.
+            # Preserve that holdout. Clef evaluates it in physical batches.
+            status(f"NYX: evaluating all {len(eval_items):,} held-out decisions in batches.")
     else:
         items, report = FastDecisionModel.build_dataset(
             _ProgressRows(rows, "Preparing decision rows", status, check_stop),

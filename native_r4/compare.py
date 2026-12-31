@@ -156,13 +156,16 @@ def score(parts, predictions):
             pct(2*tp,2*tp+fp+fn), pct(sum(exact),len(exact))], exact
 
 
-def run(folder, parts, factory, logits):
+def run(folder, parts, factory, logits, catalog):
     model, tok = factory.from_pretrained(str(folder), local_files_only=True,
         max_seq_length=512, use_gradient_checkpointing=False, full_finetuning=True)
     check(getattr(model, "is_clef", False), "expected Clef checkpoint")
     model.eval()
     limit = min(512, int(model.decision_config["max_len"]))
-    items = nyx.build(parts, factory, tok, model, None, limit, lambda: None)
+    shortened = []
+    items = nyx.build(parts, factory, tok, model, None, limit, lambda: None,
+                      description_catalog=catalog, shortened=shortened)
+    print("Shortened descriptions:",len(shortened),"manifest:",nyx.digest(nyx.canonical(shortened)),flush=True)
     metrics = factory.evaluate(model, tok, items, batch_size=4)
     # The public summary lacks the per-question answers needed for set match.
     values, flat = logits(model, tok, items, 4)
@@ -212,7 +215,7 @@ def main():
         try:
             if receipt.get("methods_sha256") not in (None, sha):
                 print("Warning: current descriptions differ from training", name)
-            stats, exact = run(folder, parts, FastDecisionModel, _decision_logits)
+            stats, exact = run(folder, parts, FastDecisionModel, _decision_logits, catalog)
             results.append((name, stats, exact))
         except Exception as exc:
             failures.append(name)

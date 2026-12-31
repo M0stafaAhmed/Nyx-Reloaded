@@ -5,6 +5,7 @@ import re
 import json
 import unicodedata
 from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,6 +107,25 @@ def sources(folder):
     return catalog,data,meta
 
 
+METHOD_PREFIX = "Is this method necessary for the request?\n"
+
+
+def shorter_scopes(title, scope):
+    """Original description prefixes shared by training and live chat."""
+    prefix = title + ": "
+    if not scope.startswith(prefix):
+        return
+    body = scope[len(prefix):]
+    boundaries = [m.start() for m in re.finditer(r"(?<=[.?!])\s+", body)]
+    for end in reversed(boundaries):
+        yield prefix + body[:end]
+    # A long first sentence may itself exceed the available room.
+    first = body[:boundaries[0]] if boundaries else body
+    for end in reversed([m.start() for m in re.finditer(r"\s+", first)]):
+        if first[:end].strip():
+            yield prefix + first[:end]
+
+
 def materialize(row,mode,catalog,data):
     if mode=="original" or "route" in row["questions"]:
         return row
@@ -115,7 +135,7 @@ def materialize(row,mode,catalog,data):
     if mode=="description":
         require(k in data, f"missing reviewed description for {k}")
     scope=data[k] if mode=="description" else catalog[k]
-    prompt="Is this method necessary for the request?\n"+scope
+    prompt=METHOD_PREFIX+scope
     return {**row,"questions":{k:{**q,"instructions":prompt}}}
 
 
@@ -225,28 +245,80 @@ def plan(raw, catalog, seed=3407, links=(), *, mixed=False):
     return rows,train,dev,receipt
 
 
-def build(parts, factory, tokenizer, model, validate, limit, stop):
+def description_fitter(tokenizer, limit):
+    # Clef tokenizes state separately. Cache only fixed schemas and the current
+    # request within this pass. The real dataset builder verifies every fit.
+    from unsloth.models.clef import encode_record
+    tok = getattr(tokenizer, "tokenizer", tokenizer)
+
+    @lru_cache(maxsize=1)
+    def state_length(state):
+        return len(tok(state, add_special_tokens=False).input_ids)
+
+    @lru_cache(maxsize=4096)
+    def fixed_length(key, instructions):
+        question = {"type":"noul", "instructions":instructions}
+        try:
+            record = encode_record(tok, {"state":"", "questions":{key:question}}, max_length=limit+1)
+        except ValueError as exc:
+            if "schema requires" not in str(exc):
+                raise
+            return limit+1
+        return len(record.input_ids)
+
+    def fit(row, key, title, stop):
+        question = row["questions"][key]
+        text = question["instructions"]
+        require(question["type"] == "noul" and not question.get("criteria")
+                and text.startswith(METHOD_PREFIX + title + ": "), "unrecognized description")
+        size = state_length(row["state"])
+        total = size + fixed_length(key, text)
+        if total <= limit:
+            return row, total
+        for scope in shorter_scopes(title, text[len(METHOD_PREFIX):]):
+            stop()
+            candidate = METHOD_PREFIX + scope
+            total = size + fixed_length(key, candidate)
+            if total <= limit:
+                q = dict(question, instructions=candidate)
+                return dict(row, questions={key:q}), total
+        raise ValueError(f"full state ({size} tokens) and method description cannot fit {limit} tokens")
+    return fit
+
+
+def build(parts, factory, tokenizer, model, validate, limit, stop, *, description_catalog=None,
+          shortened=None):
     # Run the installed Clef encoder with extra space on CPU. Never forward an
     # uncapped item to the model. 513 suffices to detect even silent clipping.
     probe=SimpleNamespace(is_clef=True,decision_config=dict(model.decision_config,max_len=limit+1))
+    fit = description_fitter(tokenizer, limit) if description_catalog is not None else None
     items=[]
     for i,row in parts:
         stop()
         key,=row["gold"]
         label=row["gold"][key]
         tag=f"source {i+1} / {key}"
+        rendered, expected = row, None
         try:
-            values,report=factory.build_dataset([row],tokenizer,probe,validate)
+            if fit is not None and key != "route":
+                rendered, expected = fit(row, key, description_catalog[key], stop)
+            values,report=factory.build_dataset([rendered],tokenizer,probe,validate)
         except ValueError as exc:
             raise ValueError(f"NYX {tag}: {exc}") from exc
         require(len(values)==1 and not report["skipped"] and not report["truncated"]
                 and not report["json_text_states"],tag+" exceeds budget or rejected: "+str(report["reason"]))
         item=values[0]
         require(0<len(item["input_ids"])<=limit,tag+" token overflow")
+        if expected is not None:
+            require(len(item["input_ids"]) == expected, tag+" encoder length mismatch")
         question,=item["record"].questions
         target,=item["labels"]
         answer=str(label).lower() if type(label) is bool else label
         require(question.question_id==key and question.option_ids[target]==answer,tag+" target drift")
+        if rendered is not row and shortened is not None:
+            text = rendered["questions"][key]["instructions"]
+            shortened.append(dict(row=i+1, key=key, scope_chars=len(text)-len(METHOD_PREFIX),
+                                  instructions_sha256=digest(text.encode())))
         item["row"]=i
         items.append(item)
     return items
@@ -290,7 +362,13 @@ def prepare(path, rows, factory, tokenizer, model, validate, seed, stop, status,
         return [(i,materialize(row,metadata["mode"],catalog,data)) for i,row in part]
     a,b=render(a),render(b)
     args=(factory,tokenizer,model,validate,limit,stop)
-    train,dev=build(a,*args),build(b,*args)
+    shortened=[]
+    options=dict(description_catalog=catalog if metadata["mode"]=="description" else None,
+                 shortened=shortened)
+    train,dev=build(a,*args,**options),build(b,*args,**options)
+    if metadata["mode"]=="description":
+        receipt["shortened_descriptions"]=shortened
+        status(f"NYX: shortened {len(shortened)} method descriptions. All states and labels retained.")
     require({x["row"] for x in train}.isdisjoint(x["row"] for x in dev),"family leakage")
     receipt.update(split_counts={p:dict(Counter(x["partition"] for x in receipt["members"]))[p]
                                  for p in ("train","dev")},

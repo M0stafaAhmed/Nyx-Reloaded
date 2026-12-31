@@ -24,7 +24,11 @@ The launcher targets the isolated Nyx-R4-native-01 directory, backs up changed p
 
 Use the same launch command with -Mode title and -Mode description for paired development runs. The latter reads local methods.json beside the selected catalog by default, validates exact title prefixes against verified IDs, and pins the file hash at configuration time. Only supply trusted reviewed descriptions. A changed methods file requires reconfiguration. The default original mode keeps the incoming questions. Registry membership refreshes per job in every mode. A missing or malformed registry fails closed. The per-job nyx_catalog.json is a snapshot only.
 
-Use the same pristine parent, dataset bytes, training settings, seed, registry and partitions. Check both receipts for identical membership and decision counts. The title and description variants use identical wrapping and do not change route questions or labels. Inspect actual per-item lengths. A description that cannot fit blocks the run. Do not truncate or raise the limit. Compare method precision, recall and complete method sets on independent families before adopting descriptions. Aggregate accuracy alone cannot qualify either arm. No paired results are claimed.
+Use the same pristine parent, dataset bytes, training settings, seed, registry and partitions. Check both receipts for identical membership and decision counts. The title and description variants use identical wrapping and do not change route questions or labels. Inspect actual per-item lengths. Compare method precision, recall and complete method sets on independent families before adopting descriptions. Aggregate accuracy alone cannot qualify either arm. No paired results are claimed.
+
+In description mode, training and comparison try the complete reviewed description first. When it would exceed the encoder limit, they use the same sentence and word boundaries as chat. The full request, method ID, title, wrapper and label are preserved. A title without description text is insufficient. If no prefix fits, preparation stops with the source row and question ID. The original JSONL and catalog stay unchanged. Check `shortened_descriptions` in the run's `nyx-preparation.json` for the affected rows, IDs, retained character counts and instruction hashes.
+
+NYX assigns request families to training or validation before expanding questions. The standalone trainer evaluates the complete validation split in batches, including splits over 2,000 decisions. Allow extra evaluation time for large runs.
 
 ## New disposable build
 

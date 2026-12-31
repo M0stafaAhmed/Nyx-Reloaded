@@ -1,6 +1,9 @@
 import json
+import sys
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import patch
+import nyx_prepare as prep
 from nyx_prepare import build,plan,canonical
 
 KEY="SUB-009-04"
@@ -19,6 +22,69 @@ def dataset(*rows):
 
 
 class Preparation(unittest.TestCase):
+    def description_build(self, state, label, shortened, *, failure=None):
+        key = "SUB-026-20"
+        catalog = {key:"Patient rights"}
+        scope = "Patient rights: Medical care and consent. Records and complaints."
+        original = dict(state=state, questions={key:dict(type="noul", instructions="Original")},
+                        gold={key:label})
+        rendered = prep.materialize(original,"description",catalog,{key:scope})
+        before = canonical(rendered)
+
+        def encode(tok, record, max_length):
+            self.assertEqual(max_length,513)
+            text = record["questions"][key]["instructions"]
+            if text.endswith("complaints."):
+                raise ValueError("schema requires 539 tokens before state; maximum is 513")
+            fixed = 488 if text.endswith("consent.") else 480
+            return NS(input_ids=range(fixed+len(record["state"])))
+
+        def factory(rows, tok, probe, validate):
+            item, = rows
+            self.assertEqual(item["state"],state)
+            self.assertEqual(item["gold"],original["gold"])
+            self.assertTrue(item["questions"][key]["instructions"].startswith(
+                prep.METHOD_PREFIX+"Patient rights: Medical"))
+            self.assertEqual(canonical(rendered),before)
+            record = encode(tok,item,probe.decision_config["max_len"])
+            record.questions = [NS(question_id=key,option_ids=("true","false"))]
+            report = dict(skipped=0,truncated=0,json_text_states=0,reason=None)
+            if failure:
+                report[failure] = 1
+            return [dict(input_ids=record.input_ids,record=record,labels=[int(not label)])],report
+
+        with patch.dict(sys.modules, {"unsloth.models.clef":NS(encode_record=encode)}):
+            return build([(24,rendered)],NS(build_dataset=factory),
+                         lambda text, **kw:NS(input_ids=list(text)),NS(decision_config={}),
+                         None,512,lambda:None,description_catalog=catalog,shortened=shortened)
+
+    def test_overflow_repairs_only_the_description_independent_of_gold(self):
+        records = []
+        for label in (True, False):
+            short = []
+            result = self.description_build("س"*24,label,short)
+            self.assertEqual((result[0]["row"],len(result[0]["input_ids"])),(24,512))
+            self.assertEqual((short[0]["row"],short[0]["key"]),(25,"SUB-026-20"))
+            self.assertEqual(short[0]["scope_chars"],len("Patient rights: Medical care and consent."))
+            records.append(short)
+        self.assertEqual(records[0],records[1])
+
+    def test_irreducible_state_and_native_rejections_still_block(self):
+        with self.assertRaisesRegex(ValueError, "source 25 / SUB-026-20: full state"):
+            self.description_build("س"*33,True,[])
+        for failure in ("skipped","truncated","json_text_states"):
+            with self.assertRaisesRegex(ValueError, "source 25 / SUB-026-20 exceeds budget"):
+                self.description_build("abc",False,[],failure=failure)
+
+    def test_shorter_scopes_preserve_source_and_stop_before_bare_title(self):
+        title = "An example. With punctuation"
+        full = title+": Assess  scope. Keep details. More text."
+        candidates = list(prep.shorter_scopes(title,full))
+        self.assertEqual(candidates,[title+": Assess  scope. Keep details.",
+                                     title+": Assess  scope.",title+": Assess"])
+        self.assertTrue(all(full.startswith(x) for x in candidates))
+        self.assertEqual(list(prep.shorter_scopes(title,title+": One")),[])
+
     def test_replay(self):
         src=dataset(row("سؤال"),row("question"),row("hi","direct"),row("what?","uncertain"))
         p=plan(src,CAT,links=[(1,2)])

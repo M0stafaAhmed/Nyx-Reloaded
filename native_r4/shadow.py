@@ -31,8 +31,7 @@ def ensure(ok, reason):
 
 
 def method_question(scope):
-    # Keep this identical to nyx_prepare.materialize(..., mode="description").
-    return {"type":"noul","instructions":"Is this method necessary for the request?\n"+scope}
+    return {"type":"noul","instructions":prep.METHOD_PREFIX+scope}
 
 
 def supported_scores(scores, multiple):
