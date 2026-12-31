@@ -13,6 +13,13 @@ VENV = CANDIDATE / "venv"
 PYTHON = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def cuda_python():
+    variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
+    if variant not in ("cu126", "cu128"):
+        raise ValueError("Unknown NYX CUDA build")
+    return CANDIDATE / f"venv-{variant}/Scripts/python.exe"
+
+
 def run(*args, cwd=ROOT):
     subprocess.run(args, cwd=cwd, check=True)
 
@@ -57,7 +64,7 @@ def main(*, installer=False):
     if os.name == "nt":
         # Keep the bootstrap interpreter lightweight for backup and repair commands.
         run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py")
-        run(CANDIDATE / "venv-cu126/Scripts/python.exe", "-B", "-m", "unittest",
+        run(cuda_python(), "-B", "-m", "unittest",
             "discover", "-s", "standalone")
         print("Windows CUDA build ready.")
         return

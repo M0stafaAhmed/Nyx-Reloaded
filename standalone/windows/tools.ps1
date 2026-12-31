@@ -72,3 +72,26 @@ function Enable-NyxTools {
         [Environment]::SetEnvironmentVariable($key, $null, 'Process')
     }
 }
+
+function Get-NyxCudaBuild([switch]$Detect) {
+    # Preserve the original workstation and interrupted installs. Never swap a built venv.
+    $base = Join-Path (Split-Path $NyxTools) '.nyx'
+    $old = Test-Path -LiteralPath (Join-Path $base 'venv-cu126')
+    $new = Test-Path -LiteralPath (Join-Path $base 'venv-cu128')
+    if ($old -and $new) { throw 'Multiple CUDA environments found. Both have been preserved.' }
+    if ($new) { return 'cu128' }
+    if ($old -or !$Detect) { return 'cu126' }
+    $smi = Get-Command nvidia-smi.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$smi) { throw 'Install the NVIDIA Windows driver, restart, then retry. nvidia-smi.exe was not found.' }
+    $rows = @(& $smi.Source '--query-gpu=name,compute_cap' '--format=csv,noheader,nounits')
+    if ($LASTEXITCODE -ne 0 -or !$rows.Count) { throw 'Could not query the NVIDIA GPU. Check the NVIDIA driver.' }
+    $variant = 'cu126'
+    foreach ($line in $rows) {
+        if ($line -notmatch ',\s*(\d+)\.(\d+)\s*$') { throw "Unexpected NVIDIA GPU report: $line" }
+        $major = [int]$Matches[1]
+        if ($major -ge 10) { $variant = 'cu128' }
+        Write-Host "NYX | NVIDIA GPU: $line"
+    }
+    Write-Host "NYX | Selected PyTorch build: $variant. The CUDA kernel probe still has to pass."
+    return $variant
+}

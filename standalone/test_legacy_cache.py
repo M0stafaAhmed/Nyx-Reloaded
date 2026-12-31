@@ -88,9 +88,9 @@ class LegacyCache(unittest.TestCase):
         self.assertEqual(set(online[0]).intersection(cuda.TORCH), {cuda.TORCH[2]})
 
     def test_resume_does_not_repeat_torch(self):
-        info = self.gpu / "Lib/site-packages/torch-2.11.0+cu126.dist-info"
+        info = self.gpu / f"Lib/site-packages/torch-2.11.0+{cuda.VARIANT}.dist-info"
         info.mkdir(parents=True)
-        (info / "METADATA").write_text("Name: torch\nVersion: 2.11.0+cu126\n")
+        (info / "METADATA").write_text(f"Name: torch\nVersion: 2.11.0+{cuda.VARIANT}\n")
         self.local(cuda.TORCH[0])
         with patch.object(subprocess, "run", side_effect=self.run_command):
             cuda.dependencies("uv", self.wheel)

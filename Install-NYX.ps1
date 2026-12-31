@@ -12,6 +12,7 @@ if (Test-Path -LiteralPath '.nyx') {
     }
 }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$env:NYX_CUDA_BUILD = Get-NyxCudaBuild -Detect:$FromGitHub
 foreach ($name in @('uv','git','node')) { Install-NyxTool $name }
 Enable-NyxTools
 $uv = Get-NyxToolPath 'uv'

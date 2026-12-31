@@ -19,20 +19,30 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / ".nyx"
 LEGACY = Path.home() / ".unsloth/studio/cache/uv/archive-v0"
 OBSERVED = Path(__file__).with_name("windows-cu126-observed.txt")
-GPU = BASE / "venv-cu126"
+
+
+def torch_build(variant):
+    if variant not in ("cu126", "cu128"):
+        raise ValueError("Unknown NYX CUDA build")
+    return tuple(f"{name}=={version}+{variant}" for name, version in (
+        ("torch", "2.11.0"), ("torchvision", "0.26.0"), ("torchaudio", "2.11.0")))
+
+
+VARIANT = os.environ.get("NYX_CUDA_BUILD", "cu126")
+TORCH = torch_build(VARIANT)
+GPU = BASE / ("venv-" + VARIANT)
 PYTHON = GPU / "Scripts/python.exe"
 READY = GPU / ".nyx-ready"
 OWNER = GPU / ".nyx-setup"
-INDEX = "https://download.pytorch.org/whl/cu126"
-TORCH = ("torch==2.11.0+cu126", "torchvision==0.26.0+cu126", "torchaudio==2.11.0+cu126")
+INDEX = "https://download.pytorch.org/whl/" + VARIANT
 # Match the Windows Clef stack independently of the CPU smoke-test interpreter.
 EXTRA = ("triton-windows==3.6.0.post26", "peft==0.18.1", "sentence-transformers==5.2.3",
          "unsloth-zoo==2026.12.14", "xformers==0.0.35", "torchao==0.17.0",
          "cut-cross-entropy==25.1.1", "timm==1.0.28")
 
-PROBE = """
+PROBE = f"""
 import torch
-if torch.__version__ != '2.11.0+cu126' or not torch.cuda.is_available():
+if torch.__version__ != '2.11.0+{VARIANT}' or not torch.cuda.is_available():
     raise SystemExit('NYX | CUDA unavailable to PyTorch ' + torch.__version__)
 # GPU enumeration alone does not prove that this wheel has kernels for the card.
 if (torch.ones(4, device='cuda') + 1).sum().item() != 8:
@@ -129,7 +139,7 @@ def install(uv, wheel):
     else:
         run_uv([uv, "venv", GPU, "--python", sys.executable, "--offline"], check=True)
         OWNER.touch(exist_ok=False)
-    print("NYX | Preparing isolated CUDA 12.6 environment for Decision models", flush=True)
+    print(f"NYX | Preparing isolated {VARIANT} environment for Decision models", flush=True)
     dependencies(uv, wheel)
     probe()
     READY.touch(exist_ok=False)

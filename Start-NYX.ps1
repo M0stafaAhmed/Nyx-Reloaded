@@ -34,7 +34,11 @@ $Busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalPropertie
 if ($Busy.Port -contains $Port -or ($Restored -and $Busy.Port -contains 8888)) {
     throw "NYX port unavailable. Use another port or close your existing server first."
 }
-$CudaRoot = Join-Path $PSScriptRoot '.nyx\venv-cu126'
+$env:NYX_CUDA_BUILD = 'cu126'
+if ($Installed -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.nyx/.nyx-installer'))) {
+    $env:NYX_CUDA_BUILD = Get-NyxCudaBuild
+}
+$CudaRoot = Join-Path $PSScriptRoot ".nyx\venv-$env:NYX_CUDA_BUILD"
 $Ready = Join-Path $CudaRoot '.nyx-ready'
 if (!$Plain) {
     # Existing CPU-only installations get a separate CUDA environment on first use.

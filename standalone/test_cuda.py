@@ -36,7 +36,7 @@ class CudaTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 cuda.install("uv", self.wheel)
             self.assertFalse(cuda.READY.exists())
-            self.assertIn("torch==2.11.0+cu126", calls.call_args_list[1].args[0])
+            self.assertIn(cuda.TORCH[0], calls.call_args_list[1].args[0])
             self.assertEqual(calls.call_args.args[0][1:3], ["pip", "check"])
             probe.side_effect = None
             calls.reset_mock()
@@ -47,6 +47,18 @@ class CudaTests(unittest.TestCase):
             cuda.install("uv", self.wheel)
             calls.assert_not_called()
             self.assertEqual(probe.call_count, 3)
+
+    def test_cuda_builds_and_probe_agree(self):
+        from standalone import build
+        for version in ("cu126", "cu128"):
+            self.assertEqual(cuda.torch_build(version), (
+                "torch==2.11.0+" + version, "torchvision==0.26.0+" + version, "torchaudio==2.11.0+" + version))
+            with patch.dict("os.environ", NYX_CUDA_BUILD=version):
+                self.assertIn("venv-" + version, build.cuda_python().parts)
+        self.assertTrue(cuda.INDEX.endswith("/" + cuda.VARIANT))
+        self.assertIn("2.11.0+" + cuda.VARIANT, cuda.PROBE)
+        with self.assertRaises(ValueError):
+            cuda.torch_build("cpu")
 
     def test_foreign_environment(self):
         cuda.GPU.mkdir()

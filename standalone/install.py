@@ -223,7 +223,7 @@ def main():
     os.environ.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
     build.main(installer=True)
     if "profile" in receipt:
-        python = BASE / "venv-cu126/Scripts/python.exe" if os.name == "nt" else build.PYTHON
+        python = build.cuda_python() if os.name == "nt" else build.PYTHON
         subprocess.run([python, "-I", "-B", ROOT / "standalone/profile_transfer.py",
                         root, receipt["profile"]], cwd=ROOT, check=True)
     check_port(port)
