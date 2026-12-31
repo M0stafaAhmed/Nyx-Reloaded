@@ -1,4 +1,4 @@
-"""Build the repository checkout and install its own wheel in a fresh CPU test environment."""
+"""Build Windows CUDA Studio or the Linux CPU smoke-test profile."""
 import os
 from pathlib import Path
 import shutil
@@ -41,12 +41,17 @@ def main():
                      "unsloth/_vendor/clef/joint_schema_model.py"):
             archive.getinfo(name)
     run(uv, "venv", VENV, "--python", sys.executable)
-    # Resolve the CPU-only PyTorch wheel separately from general dependencies.
+    if os.name == "nt":
+        # Keep the bootstrap interpreter lightweight for backup and repair commands.
+        run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py")
+        run(CANDIDATE / "venv-cu126/Scripts/python.exe", "-B", "-m", "unittest",
+            "discover", "-s", "standalone")
+        print("Windows CUDA build ready.")
+        return
+    # Linux UI verification only.
     run(uv, "pip", "install", "--python", PYTHON, "--no-deps", "--index-url",
         "https://download.pytorch.org/whl/cpu", "torch==2.16.0+cpu")
     deps = ROOT / "studio/backend/requirements/single-env"
-    # The standalone venv must satisfy MCP's Windows metadata for uv pip check.
-    # Keep the pywin32 pin in constraints.txt instead of the portable installer's shim.
     run(uv, "pip", "install", "--python", PYTHON, f"{wheel}[studio,huggingfacenotorch]",
         "torch==2.16.0+cpu", "-c", deps / "constraints.txt")
     run(uv, "pip", "check", "--python", PYTHON)

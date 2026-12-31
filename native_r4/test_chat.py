@@ -124,6 +124,21 @@ class Chat(unittest.IsolatedAsyncioTestCase):
             self.assertIn("route | Decision API | Exception | HTTP 503 runtime_error",logs.output[0])
             self.assertNotIn("private state",logs.output[0])
 
+    async def test_clef_gpu_diagnosis_keeps_api_text_private(self):
+        api=sys.modules["routes"].systemone
+        api.catalog.CLEF_NEEDS_GPU="private device information"
+        for message, expected in [
+            (api.catalog.CLEF_NEEDS_GPU, "Clef requires GPU access from PyTorch"),
+            ("private path. Set the Decision API runtime to Auto or PyTorch.", "Decision runtime mismatch"),
+        ]:
+            err=Exception()
+            err.status_code=400
+            err.detail={"error_type":"api_usage_error","message":message}
+            with patch.object(api,"_decide",side_effect=err), self.assertLogs("nyx.chat") as logs:
+                self.assertIsNone(await self.bind())
+            self.assertIn(expected, logs.output[0])
+            self.assertNotIn("private", logs.output[0])
+
     async def test_native_template_variants(self):
         for kind in ("reasoning-open","explicit-open","header","eos","closed","duplicate","changed"):
             def template(path,body):

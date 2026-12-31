@@ -74,8 +74,15 @@ def main():
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535 or args.port == 8888:
         parser.error("Choose a separate test port, e.g. 8899")
-    if Path(sys.prefix).resolve() != (SANDBOX / "venv").resolve():
-        parser.error("Run this with the candidate's .nyx/venv Python")
+    prefix = Path(sys.prefix).resolve()
+    gpu = SANDBOX / "venv-cu126"
+    if prefix == gpu:
+        if gpu.is_junction() or not (gpu / ".nyx-ready").is_file():
+            parser.error("Missing verified CUDA environment")
+    elif os.name == "nt" and args.library:
+        parser.error("Windows assisted chat requires the CUDA runtime. Use Start-NYX.ps1.")
+    elif prefix != SANDBOX / "venv":
+        parser.error("Run this with a candidate Python environment")
     env = environment(args.library, args.restored, args.llama_server)
     print("Studio profile", env["STUDIO_HOME"], flush=True)
     if args.llama_server:

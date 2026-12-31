@@ -235,6 +235,13 @@ async def bind(backend, messages, request, cancel, thinking):
             detail = getattr(cause,"detail",None)
             if isinstance(detail,dict):
                 reason += f" | HTTP {getattr(cause,'status_code','?')} {detail.get('error_type')}"
+                # Only log fixed diagnoses. API messages can contain private request data.
+                if getattr(cause,"status_code",None) == 400 and detail.get("error_type") == "api_usage_error":
+                    msg = detail.get("message")
+                    if msg and msg == getattr(api.catalog,"CLEF_NEEDS_GPU",None):
+                        reason += " | Clef requires GPU access from PyTorch"
+                    elif isinstance(msg,str) and msg.endswith("Set the Decision API runtime to Auto or PyTorch."):
+                        reason += " | Decision runtime mismatch: select Auto or PyTorch"
             if isinstance(cause,Blocked):
                 reason += " | "+str(cause)
             elif "device-side assert" in str(cause):

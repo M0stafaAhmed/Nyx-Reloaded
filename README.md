@@ -15,9 +15,9 @@ Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for i
 
 No checkout of Open WebUI, a separate Studio repository or a global Studio installation is required. The supported target here is browser + Python, not the upstream desktop shell. The browser update offer and instructions are removed, the Studio update status is disabled, and the bundled CLI refuses Studio updates. The retained upstream desktop and installer sources are not release targets.
 
-## Clean CPU verification
+## Clean standalone build
 
-Use a full, non-shallow clone in a **new** short directory. Install Git, Python 3.12, uv, Node 24 and npm 11.10+ first. Building downloads dependencies and requires several GB. This is a CPU verification profile. It does not provision a GPU stack or llama-server.
+Use a full, non-shallow clone in a **new** short directory. Install Git, Python 3.12, uv, Node 24 and npm 11.10+ first. Building downloads dependencies and requires several GB. Windows builds use PyTorch 2.11 with CUDA 12.6 for local Clef inference. The Linux smoke build uses CPU PyTorch. Supply llama-server separately for GGUF. Existing Windows builds upgrade the Decision environment on first assisted startup without rebuilding the UI or restoring the profile again.
 
 ~~~powershell
 git clone --single-branch --branch consolidation/standalone https://github.com/M0stafaAhmed/Nyx-Reloaded.git D:\NYX\source\Nyx-Standalone

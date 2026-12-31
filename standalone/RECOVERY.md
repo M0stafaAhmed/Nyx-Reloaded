@@ -23,7 +23,7 @@ if ($LASTEXITCODE -ne 0 -or !$Python) { throw 'Python 3.12 missing' }
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 ~~~
 
-The build needs several additional GB and refuses to replace an existing .nyx. The Python CPU package is for Python workloads. Prometheus uses the separate llama.cpp runtime. Do not rebuild a working candidate in place.
+The build needs several additional GB and refuses to replace an existing .nyx. On Windows the bootstrap interpreter runs recovery and provisions the separate CUDA environment for PyTorch Clef checkpoints. Prometheus uses the existing llama.cpp runtime. Do not rebuild a working candidate in place.
 
 Close **both** Studios, training, and anything writing to the source folders. Keep them stopped until copying finishes. Listener checks are extra protection. Offline copying requires a quiet source.
 
@@ -43,6 +43,8 @@ Prepare makes a timestamped snapshot in D:\NYX\backups, verifies it and restores
 Files and directories are preserved by relative path. This is a content backup. It preserves file modification times where supported. ACLs, alternate streams and link topology are outside its scope. Redirected entries in the selected folders stop the copy. Verification reads back SHA-256 hashes and runs SQLite integrity and count checks on scratch copies. Staged Windows data uses a private user ACL. The snapshot contains sensitive local data and is unencrypted. A second independent protected disk copy is needed for disk failure protection.
 
 ## 3. Test before switching
+
+On Windows, stop the previous server and use the following command from the updated checkout. Earlier standalone builds keep their original Python environment. The first assisted launch creates .nyx/venv-cu126 from the existing wheel and downloads the CUDA 12.6 packages (including about 2.4 GiB for torch). No frontend rebuild or second restore is needed. Each assisted launch runs a small CUDA calculation before starting Studio. If it fails, startup stops. Keep the original environment and backup. Use the PyTorch Decision API runtime for a local Clef checkpoint. The CUDA check does not verify a particular checkpoint or GGUF offload.
 
 ~~~powershell
 .\Start-NYX.ps1 -Restored -Port 8899
