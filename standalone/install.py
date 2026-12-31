@@ -212,15 +212,20 @@ def main():
     else:
         default = Path("D:/NYX") if Path("D:/").is_dir() else Path.home() / "NYX"
         root = folder(f"NYX data folder [{default}]: ") or default
-    print(f"NYX | Private data stays in {root}. Existing Studio profiles are not imported.")
+    print(f"NYX | Data location: {root}")
+    receipt = {}
     if args.github_release:
         from standalone.github_restore import restore
-        previous = dict(previous, checkpoint=restore(root, args.github_release))
+        previous = dict(previous, checkpoint=restore(root, args.github_release, receipt=receipt))
     settings = setup_data(root, previous)
     os.environ.setdefault("GOMAXPROCS", "2")
     os.environ.setdefault("GOMEMLIMIT", "2600MiB")
     os.environ.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
     build.main(installer=True)
+    if "profile" in receipt:
+        python = BASE / "venv-cu126/Scripts/python.exe" if os.name == "nt" else build.PYTHON
+        subprocess.run([python, "-I", "-B", ROOT / "standalone/profile_transfer.py",
+                        root, receipt["profile"]], cwd=ROOT, check=True)
     check_port(port)
     with tempfile.NamedTemporaryFile(mode="w", dir=BASE, delete=False, encoding="utf8") as tmp:
         json.dump(dict(port=port, **settings), tmp, indent=2)

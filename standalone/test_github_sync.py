@@ -18,39 +18,52 @@ class Release:
         self.uploads = []
 
     def view(self):
-        return dict(id=923, tag_name=self.tag, draft=self.draft, assets=[
+        return dict(id=923, tag_name=self.tag, draft=self.draft, name=self.tag, body=sync.RELEASE_NOTES, assets=[
             dict(name=name, state="uploaded", size=len(data), digest="sha256:" + sync.digest(data))
             for name, data in self.contents.items()])
 
-    def api(self, endpoint):
-        if endpoint.endswith("releases?per_page=100"):
+    def api(self, endpoint, *args):
+        url = sync.API + "/releases"
+        fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+        if endpoint == url + "?per_page=100":
             return [self.view()] if self.tag else []
-        if endpoint.endswith("releases/latest") and self.draft:
-            raise AssertionError("Unpublished release used as latest")
-        return self.view()
-
-    def gh(self, command, operation, tag, *args, **kwargs):
-        assert command == "release" and args[args.index("--repo") + 1] == sync.REPO
-        if operation == "create":
-            assert self.tag is None and "--draft" in args
-            self.tag = tag
-        assert tag == self.tag
-        if operation == "upload":
-            path = Path(args[0])
+        if endpoint == url:
+            assert args[:2] == ("--method", "POST") and fields["draft"] == "true"
+            assert self.tag is None
+            self.tag = fields["tag_name"]
+        elif endpoint.startswith("https://uploads.github.com/" + url + "/923/assets?name="):
+            assert args[:2] == ("--method", "POST")
+            path = Path(args[args.index("--input") + 1])
+            assert self.draft and endpoint.endswith("=" + path.name)
             if self.interrupt and self.contents:
                 self.interrupt = False
                 raise InterruptedError
             self.uploads.append(path.name)
             self.contents[path.name] = path.read_bytes()
-        elif operation == "edit":
-            assert "--draft=false" in args and "--latest" in args
-            self.draft = False
-        elif operation == "download":
-            name = args[args.index("--pattern") + 1]
-            data = self.contents[name]
-            if self.corrupt and name.endswith(".bin"):
-                data = b"!" + data[1:]
-            (Path(args[args.index("--dir") + 1]) / name).write_bytes(data)
+            return self.view()["assets"][-1]
+        elif endpoint == url + "/923":
+            if args:
+                assert args[:2] == ("--method", "PATCH")
+                if "tag_name" in fields:
+                    assert self.draft and not self.contents
+                    self.tag = fields["tag_name"]
+                else:
+                    assert fields["draft"] == "false" and fields["make_latest"] == "true"
+                    self.draft = False
+        elif endpoint == url + "/latest":
+            assert not self.draft
+        else:
+            raise AssertionError(endpoint)
+        return self.view()
+
+    def gh(self, command, operation, tag, *args, **kwargs):
+        assert (command, operation, tag) == ("release", "download", self.tag)
+        assert args[args.index("--repo") + 1] == sync.REPO
+        name = args[args.index("--pattern") + 1]
+        data = self.contents[name]
+        if self.corrupt and name.endswith(".bin"):
+            data = b"!" + data[1:]
+        (Path(args[args.index("--dir") + 1]) / name).write_bytes(data)
 
 
 class PrivateSync(unittest.TestCase):
@@ -87,6 +100,35 @@ class PrivateSync(unittest.TestCase):
         dest = self.root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
+
+    def test_stale_list_after_create_and_slow_readback(self):
+        self.remote.interrupt = False
+        calls = []
+        def delayed(endpoint, *args):
+            calls.append(endpoint)
+            if endpoint.endswith("?per_page=100"):
+                return []  # Never visible to the list after creation.
+            if endpoint.endswith("/923") and not args and calls.count(endpoint) == 1:
+                return dict(self.remote.view(), assets=[])
+            return self.remote.api(endpoint, *args)
+        with patch.object(sync, "api", side_effect=delayed), patch.object(sync.time, "sleep") as sleep:
+            sync.upload(self.root, self.files, self.raw)
+            sleep.assert_called_once()
+        self.assertEqual(calls.count(sync.API + "/releases?per_page=100"), 1)
+        self.assertFalse(self.remote.draft)
+
+    def test_matching_empty_draft_accepts_profile(self):
+        self.remote.interrupt = False
+        self.remote.tag = sync.tag_for(self.raw)
+        snapshot = self.root / "test.json"
+        snapshot.write_bytes(b"{}")
+        self.files[sync.profile_transfer.KEY] = snapshot
+        updated = sync.describe(self.files, sync.B1K)
+        sync.upload(self.root, self.files, updated)
+        self.assertEqual(self.remote.tag, sync.tag_for(updated))
+        receipt = {}
+        restore.restore(self.dest, receipt=receipt)
+        self.assertEqual(receipt["profile"], sync.digest(b"{}"))
 
     def test_roundtrip_and_interrupted_upload(self):
         with self.assertRaises(InterruptedError):

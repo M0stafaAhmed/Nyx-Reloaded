@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from standalone import github_sync as sync, install
+from standalone import github_sync as sync, install, profile_transfer
 from standalone.github_sync import require
 
 
@@ -43,7 +43,7 @@ def ensure_library(root):
     install.library_at(target)
 
 
-def restore(root, requested="latest"):
+def restore(root, requested="latest", *, receipt=None):
     sync.check_root(root)
     sync.connect()
     if requested == "latest":
@@ -63,6 +63,12 @@ def restore(root, requested="latest"):
     raw = get_asset(tag, manifest, scratch).read_bytes()
     require(sync.tag_for(raw) == tag, "Manifest does not match its release")
     rows, selected = sync.validate(raw)
+    profile_done = False
+    for name, _, checksum in rows:
+        if name == profile_transfer.KEY:
+            profile_done = profile_transfer.already_imported(root / "data/nyx/studio.db", checksum)
+            if not profile_done and receipt is not None:
+                receipt["profile"] = checksum
     total = sum(size for _, size, _ in rows)
     count = (total + sync.PART - 1) // sync.PART
     require(len(remote) == count + 1, "Unexpected release contents")
@@ -70,6 +76,8 @@ def restore(root, requested="latest"):
         sync.check_asset(remote[sync.part_name(i)], min(sync.PART, total - i * sync.PART))
     pending = []
     for name, size, checksum in rows:
+        if name == profile_transfer.KEY and profile_done:
+            continue
         path = install.direct(root / name)
         if path.exists():
             require(path.is_file() and path.stat().st_size == size and install.sha(path).hex() == checksum,

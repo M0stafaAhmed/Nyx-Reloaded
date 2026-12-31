@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from standalone import install
+from standalone import install, profile_transfer
 
 OWNER = "M0stafaAhmed"
 REPO = OWNER + "/Nyx-Reloaded-Data"
@@ -36,7 +37,7 @@ def require(ok, message):
 
 
 def allowed(name):
-    if name == PROMETHEUS:
+    if name in (PROMETHEUS, profile_transfer.KEY):
         return True
     parts = name.split("/")
     if any(not x or x.startswith(".") or x.endswith((" ", ".")) or PureWindowsPath(x).is_reserved()
@@ -85,7 +86,7 @@ def inventory(root, profiles, selected):
         old = files.get(name)
         if old and old != path:
             require(install.sha(path) == install.sha(old),
-                    f"Conflicting versions of {name}. Choose one -Profile explicitly.")
+                    f"Conflicting versions of {name}. Choose one -ProfilePath explicitly.")
         files[name] = path
 
     model = install.direct(root / PROMETHEUS)
@@ -124,7 +125,7 @@ def inventory(root, profiles, selected):
         require(any(x.startswith(group) for x in files), "No files located under " + group)
     print(f"NYX | {len(runs)} merged runs, {len(files)} files, "
           f"{sum(p.stat().st_size for p in files.values())/1024**3:.2f} GiB")
-    print("NYX | Initial Decision model:", selected)
+    print("NYX | Default checkpoint (saved settings take precedence):", selected)
     return files
 
 
@@ -172,8 +173,8 @@ def gh(*args, capture=True):
         return proc.stdout.decode("utf8").strip()
 
 
-def api(path):
-    return json.loads(gh("api", path))
+def api(path, *args):
+    return json.loads(gh("api", path, *args))
 
 
 def private_repo():
@@ -256,16 +257,57 @@ def split(files, rows, temp):
             output.close()
 
 
+RELEASE_NOTES = "Private NYX workstation files. Restore with the NYX Windows installer."
+
+
+def release_for(raw):
+    tag = tag_for(raw)
+    releases = api(API + "/releases?per_page=100")
+    existing = next((r for r in releases if r["tag_name"] == tag), None)
+    if existing:
+        return existing
+    # A v1 workstation may have stopped immediately after creating its empty
+    # draft. Reuse only a matching, still-empty NYX draft for the same files.
+    previous = json.loads(raw)
+    prior = [row for row in previous["files"] if row[0] != profile_transfer.KEY]
+    if len(prior) < len(previous["files"]):
+        previous["files"] = prior
+        old_tag = tag_for(json.dumps(previous, separators=(",", ":")).encode())
+        def matches(r):
+            return (r["draft"] and not r["assets"] and r["tag_name"] == old_tag
+                    and r.get("name") == old_tag and r.get("body") == RELEASE_NOTES)
+        old = next((r for r in releases if matches(r)), None)
+        if old:
+            endpoint = API + "/releases/" + str(old["id"])
+            require(matches(api(endpoint)), "Earlier draft changed. Rerun sync.")
+            return api(endpoint, "--method", "PATCH", "-f", "tag_name=" + tag, "-f", "name=" + tag)
+    # POST returns the release id, even when the list and tag indexes lag.
+    return api(API + "/releases", "--method", "POST", "-f", "tag_name=" + tag,
+               "-f", "name=" + tag, "-F", "draft=true", "-f", "body=" + RELEASE_NOTES)
+
+
+def read_until(endpoint, ready):
+    # Only repeat reads. Never blindly replay create, upload or publish.
+    for delay in (0, 1, 2, 4, 8):
+        if delay:
+            time.sleep(delay)
+        try:
+            state = api(endpoint)
+        except subprocess.CalledProcessError:
+            continue
+        if ready(state):
+            return state
+    raise ValueError(f"GitHub has not confirmed {endpoint}. Rerun Sync-NYX.ps1 to resume.")
+
+
 def upload(root, files, raw):
     rows, _ = validate(raw)
     tag = tag_for(raw)
     repo_id = connect(create=True)
-    releases = api(API + "/releases?per_page=100")
-    release = next((r for r in releases if r["tag_name"] == tag), None)
-    if not release:
-        gh("release", "create", tag, "--repo", REPO, "--draft", "--title", tag,
-           "--notes", "Private NYX workstation files. Restore with the NYX Windows installer.", capture=False)
-        release = next(r for r in api(API + "/releases?per_page=100") if r["tag_name"] == tag)
+    release = release_for(raw)
+    require(type(release.get("id")) is int and release["tag_name"] == tag,
+            "GitHub did not return the requested release ID and tag")
+    print("NYX | Release", release["id"], tag, flush=True)
     remote = assets(release)
     expected = {}
     url = API + "/releases/" + str(release["id"])
@@ -279,7 +321,14 @@ def upload(root, files, raw):
             return
         require(release["draft"] and private_repo() == repo_id, "Refusing changed upload destination")
         print("Uploading", name, flush=True)
-        gh("release", "upload", tag, str(path), "--repo", REPO, capture=False)
+        endpoint = f"https://uploads.github.com/{url}/assets?name={name}"
+        uploaded = api(endpoint, "--method", "POST", "-H", "Content-Type: application/octet-stream",
+                       "--input", str(path))
+        require(uploaded["name"] == name, "Unexpected asset returned by GitHub")
+        if uploaded.get("state") != "uploaded" or not uploaded.get("digest"):
+            state = read_until(url, lambda r: assets(r).get(name, {}).get("digest"))
+            uploaded = assets(state)[name]
+        check_asset(uploaded, *expected[name])
 
     with tempfile.TemporaryDirectory(dir=root, prefix=".nyx-sync-") as temp:
         for path in split(files, rows, Path(temp)):
@@ -287,17 +336,21 @@ def upload(root, files, raw):
         manifest = Path(temp) / MANIFEST
         manifest.write_bytes(raw)
         put(manifest)
-    saved = assets(api(url))
+    saved = assets(read_until(url, lambda r: expected.keys() <= assets(r).keys()))
     require(expected.keys() == saved.keys(), "Unexpected assets. Release not published.")
     for name, spec in expected.items():
         check_asset(saved[name], *spec)
     require(private_repo() == repo_id, "Repository changed")
     if release["draft"]:
-        gh("release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", capture=False)
-    published = api(url)
+        api(url, "--method", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
+    published = read_until(url, lambda r: not r["draft"])
     require(not published["draft"] and published["tag_name"] == tag, "Release not verified")
-    require(api(API + "/releases/latest")["tag_name"] == tag,
-            "Already saved, but a different release is latest. Use Install-NYX.ps1 -FromGitHub -Tag " + tag)
+    latest = API + "/releases/latest"
+    if release["draft"]:
+        read_until(latest, lambda r: r["tag_name"] == tag)
+    else:
+        require(api(latest)["tag_name"] == tag, "Already saved, but a different release is latest. "
+                "Use Install-NYX.ps1 -FromGitHub -Tag " + tag)
     print("NYX | Verified private release", tag)
 
 
@@ -311,7 +364,8 @@ def save_plan(root, files, selected):
         print(f"Decision: {selected}", file=output)
         print("Bytes | Relative destination | Local source", file=output)
         for name, path in sorted(files.items()):
-            print(f"{path.stat().st_size} | {name} | {path}", file=output)
+            source = "Selected chat and preferences snapshot" if name == profile_transfer.KEY else path
+            print(f"{path.stat().st_size} | {name} | {source}", file=output)
     print("Local file list (never uploaded):", report)
 
 
@@ -321,25 +375,35 @@ def main():
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--checkpoint", default=B1K)
     parser.add_argument("--plan", action="store_true")
+    parser.add_argument("--skip-profile", action="store_true")
+    parser.add_argument("--chat-profile", type=Path)
     args = parser.parse_args()
     root = args.root
     profiles = [args.profile] if args.profile else [
         root / "data/studio", Path.home() / ".unsloth/studio", root / "data/nyx",
         root / "source/Nyx-Standalone/.nyx/home/.unsloth/studio"]
     files = inventory(root, profiles, args.checkpoint)
-    save_plan(root, files, args.checkpoint)
-    for group in GROUPS:
-        print(group, sum(n.startswith(group) for n in files), "files")
-    print(PROMETHEUS)
-    if args.plan:
-        return
-    print("Chat and login databases, logs and environments are excluded.")
-    print("Review the listed files, including datasets and training metadata, for private material.")
-    if input(f"Upload these files to private {REPO}? Type SYNC to continue: ").strip() != "SYNC":
-        raise SystemExit("No files uploaded.")
-    print("NYX | Calculating SHA-256 checksums...", flush=True)
-    upload(root, files, describe(files, args.checkpoint))
+    with tempfile.TemporaryDirectory(dir=root, prefix=".nyx-profile-") as work:
+        if not args.skip_profile:
+            source = args.chat_profile or next((p for p in profiles if (p / "studio.db").is_file()), None)
+            require(source is not None, "No studio.db. Choose -ChatProfile or use -SkipProfile.")
+            files[profile_transfer.KEY] = profile_transfer.export(source, Path(work))
+        save_plan(root, files, args.checkpoint)
+        for group in GROUPS:
+            print(group, sum(n.startswith(group) for n in files), "files")
+        print(PROMETHEUS)
+        if args.plan:
+            return
+        print("Login databases, logs and environments are excluded.")
+        print("Review your files, conversations and training metadata for sensitive information.")
+        if input(f"Upload these files to private {REPO}? Type SYNC to continue: ").strip() != "SYNC":
+            raise SystemExit("No files uploaded.")
+        print("NYX | Calculating SHA-256 checksums...", flush=True)
+        upload(root, files, describe(files, args.checkpoint))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"NYX | {exc}") from exc

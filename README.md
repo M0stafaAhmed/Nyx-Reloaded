@@ -4,11 +4,11 @@ Standalone browser candidate on `consolidation/standalone`. Keep the verified Wi
 
 ## Move the trained Windows build to another PC
 
-Use **Sync-NYX.cmd** on the original PC, then **Restore-NYX.cmd** in the extracted source ZIP on the new PC. The [private GitHub transfer guide](standalone/GITHUB-TRANSFER.md) covers the data scope, account, verification and recovery. Keep weights and datasets out of this public repository.
+Use `./Sync-NYX.ps1` on the original PC, then `./Install-NYX.ps1 -FromGitHub` in the extracted source ZIP on the new PC. The [private GitHub transfer guide](standalone/GITHUB-TRANSFER.md) covers the data scope, account, verification and recovery. Chat history and portable settings are included by default. Keep private data out of this public repository.
 
 ## Install NYX on a new Windows PC
 
-Download the [standalone ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/consolidation/standalone.zip), extract it into a fresh short folder and launch **Install-NYX.cmd**. See the [Windows setup and private model transfer guide](standalone/INSTALL.md) first. **Start-NYX.cmd** reuses the chosen port and data folder. The optional local export helper prepares the private library snapshot, merged Decision checkpoint and GGUF without uploading them.
+Download the [standalone ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/consolidation/standalone.zip), extract it into a fresh short folder and launch `./Install-NYX.ps1`. See the [Windows setup and private model transfer guide](standalone/INSTALL.md) first. `./Start-NYX.ps1` reuses the chosen port and data folder. The optional local export helper prepares the private library snapshot, merged Decision checkpoint and GGUF without uploading them.
 
 NYX is an independent custom build of Unsloth Studio. The browser About page links to the pinned upstream source, the NYX source and license information.
 

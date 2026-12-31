@@ -3,6 +3,8 @@ param(
     [string]$Root = 'D:\NYX',
     [string]$ProfilePath,
     [string]$Checkpoint,
+    [string]$ChatProfile,
+    [switch]$SkipProfile,
     [switch]$Plan
 )
 $ErrorActionPreference = 'Stop'
@@ -26,6 +28,9 @@ if (!$Plan) {
 $cmd = @('-I','-B','standalone/github_sync.py','--root',$Root)
 if ($ProfilePath) { $cmd += @('--profile',$ProfilePath) }
 if ($Checkpoint) { $cmd += @('--checkpoint',$Checkpoint) }
+if ($ChatProfile -and $SkipProfile) { throw 'Choose either -ChatProfile or -SkipProfile.' }
+if ($ChatProfile) { $cmd += @('--chat-profile',$ChatProfile) }
+if ($SkipProfile) { $cmd += '--skip-profile' }
 if ($Plan) { $cmd += '--plan' }
 & $python @cmd
 if ($LASTEXITCODE -ne 0) { throw 'NYX sync incomplete. Review the error above.' }
