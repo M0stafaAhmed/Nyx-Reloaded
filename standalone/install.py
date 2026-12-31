@@ -202,6 +202,7 @@ def setup_data(root, previous):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int)
+    parser.add_argument("--github-release")
     args = parser.parse_args()
     direct(BASE)
     previous = json.loads(direct(CONFIG).read_bytes()) if CONFIG.exists() else {}
@@ -212,6 +213,9 @@ def main():
         default = Path("D:/NYX") if Path("D:/").is_dir() else Path.home() / "NYX"
         root = folder(f"NYX data folder [{default}]: ") or default
     print(f"NYX | Private data stays in {root}. Existing Studio profiles are not imported.")
+    if args.github_release:
+        from standalone.github_restore import restore
+        previous = dict(previous, checkpoint=restore(root, args.github_release))
     settings = setup_data(root, previous)
     os.environ.setdefault("GOMAXPROCS", "2")
     os.environ.setdefault("GOMEMLIMIT", "2600MiB")

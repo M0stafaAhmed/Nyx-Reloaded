@@ -2,6 +2,10 @@
 
 Standalone browser candidate on `consolidation/standalone`. Keep the verified Windows installation and `feature/native-r4` intact. This branch is for isolated tests. No migration, model activation, or database import happens during the build.
 
+## Move the trained Windows build to another PC
+
+Use **Sync-NYX.cmd** on the original PC, then **Restore-NYX.cmd** in the extracted source ZIP on the new PC. The [private GitHub transfer guide](standalone/GITHUB-TRANSFER.md) covers the data scope, account, verification and recovery. Keep weights and datasets out of this public repository.
+
 ## Install NYX on a new Windows PC
 
 Download the [standalone ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/consolidation/standalone.zip), extract it into a fresh short folder and launch **Install-NYX.cmd**. See the [Windows setup and private model transfer guide](standalone/INSTALL.md) first. **Start-NYX.cmd** reuses the chosen port and data folder. The optional local export helper prepares the private library snapshot, merged Decision checkpoint and GGUF without uploading them.
