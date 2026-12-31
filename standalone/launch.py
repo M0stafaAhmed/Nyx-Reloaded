@@ -1,4 +1,4 @@
-"""Launch the integrated web build in a dedicated, disposable profile."""
+"""Launch the integrated web build in a dedicated profile."""
 import argparse
 import os
 from pathlib import Path
@@ -9,9 +9,22 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "studio/backend"
 FRONTEND = ROOT / "studio/frontend/dist"
 SANDBOX = ROOT / ".nyx"
+DATA = Path(r"D:\NYX\data")
 
 
-def environment(library: Path | None):
+def restored_profile():
+    studio = DATA / "studio"
+    for path in (DATA.parent, DATA, studio, studio / "outputs", studio / "auth", studio / "rag"):
+        if not path.is_dir() or path.is_junction() or path.is_symlink() or path.resolve() != path:
+            raise RuntimeError(f"Missing or redirected candidate folder: {path}")
+    for name in (".nyx-restored.json", "studio.db", "auth/auth.db", "rag/rag.db"):
+        path = studio / name
+        if not path.is_file() or path.is_symlink() or path.resolve() != path:
+            raise RuntimeError(f"Missing or redirected candidate file: {path}")
+    return studio
+
+
+def environment(library: Path | None, restored=False, llama_server=None):
     if SANDBOX.is_symlink() or SANDBOX.resolve().parent != ROOT:
         raise RuntimeError("Refusing an external profile directory")
     home = SANDBOX / "home"
@@ -19,7 +32,15 @@ def environment(library: Path | None):
     for path in (home, studio.parent, studio, SANDBOX / "venv"):
         if path.is_symlink() or path.resolve() != path:
             raise RuntimeError(f"Refusing redirected path: {path}")
+    if restored:
+        if not library:
+            raise RuntimeError("Plain tests must use a disposable profile")
+        studio = restored_profile()
     env = os.environ.copy()
+    if llama_server is not None:
+        if not llama_server.is_file() or llama_server.resolve() != llama_server:
+            raise RuntimeError(f"Missing or redirected llama-server: {llama_server}")
+        env["LLAMA_SERVER_PATH"] = str(llama_server)
     # Keep all overrides local to the child. No credentials or existing
     # install locations are needed for the offline acceptance profile.
     for key in list(env):
@@ -47,13 +68,18 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--library", type=Path)
     mode.add_argument("--plain", action="store_true", help="Explicit UI-only smoke test without NYX selection")
+    parser.add_argument("--restored", action="store_true")
+    parser.add_argument("--llama-server", type=Path)
     parser.add_argument("--port", type=int, default=8899)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535 or args.port == 8888:
         parser.error("Choose a separate test port, e.g. 8899")
     if Path(sys.prefix).resolve() != (SANDBOX / "venv").resolve():
         parser.error("Run this with the candidate's .nyx/venv Python")
-    env = environment(args.library)
+    env = environment(args.library, args.restored, args.llama_server)
+    print("Studio profile", env["STUDIO_HOME"], flush=True)
+    if args.llama_server:
+        print("GGUF runtime", env["LLAMA_SERVER_PATH"], flush=True)
     for path in (FRONTEND / "index.html", BACKEND / "run.py",
                  ROOT / "unsloth/_vendor/clef/joint_schema_model.py"):
         if not path.is_file():

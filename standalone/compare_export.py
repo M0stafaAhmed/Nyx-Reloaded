@@ -66,6 +66,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("export", type=Path)
     parser.add_argument("--worktree", type=Path)
+    parser.add_argument("--report-known-caches", action="store_true",
+                        help="List the three previously observed untracked cache paths as advisory")
     args = parser.parse_args()
     if not (args.export / "studio/backend/run.py").is_file():
         parser.error("Expected a native Studio export with studio/backend/run.py")
@@ -78,8 +80,13 @@ def main():
                                          "ls-files", "--others", "--directory", "-z"])
         for name in extra.split(b"\0"):
             if name:
-                issues += 1
-                print("local only", os.fsdecode(name))
+                known_cache = name in (b"native_r4/__pycache__/", b"r2/__pycache__/",
+                                       b"unsloth_compiled_cache/")
+                if known_cache and args.report_known_caches:
+                    print("preserve cache directory (contents not audited)", os.fsdecode(name))
+                else:
+                    issues += 1
+                    print("local only", os.fsdecode(name))
     print("Scope: source only. Generated outputs, profiles, weights, databases and machine state need separate review.")
     return int(bool(issues))
 

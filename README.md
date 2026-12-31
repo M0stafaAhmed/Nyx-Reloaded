@@ -2,6 +2,10 @@
 
 Standalone browser candidate on `consolidation/standalone`. Keep the verified Windows installation and `feature/native-r4` intact. This branch is for isolated tests. No migration, model activation, or database import happens during the build.
 
+## Windows backup and standalone test
+
+Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for inspection, backup, verified restore, launch and rollback. Start-NYX.ps1 -Restored uses the staged profile at D:\NYX\data\studio, the existing llama.cpp executable and port 8899. All other launches default to the disposable profile. The build does not migrate anything.
+
 ## What lives here
 
 - `studio/` contains the application, including integrated chat interception, final GGUF prompt preparation and Decision training.
@@ -16,8 +20,8 @@ No checkout of Open WebUI, a separate Studio repository or a global Studio insta
 Use a full, non-shallow clone in a **new** short directory. Install Git, Python 3.12, uv, Node 24 and npm 11.10+ first. Building downloads dependencies and requires several GB. This is a CPU verification profile. It does not provision a GPU stack or llama-server.
 
 ~~~powershell
-git clone --single-branch --branch consolidation/standalone https://github.com/M0stafaAhmed/Nyx-Reloaded.git D:\NYX-test
-Set-Location D:\NYX-test
+git clone --single-branch --branch consolidation/standalone https://github.com/M0stafaAhmed/Nyx-Reloaded.git D:\NYX\source\Nyx-Standalone
+Set-Location D:\NYX\source\Nyx-Standalone
 py -3.12 standalone/build.py
 if ($LASTEXITCODE -ne 0) { throw 'Build failed. Do not start.' }
 .\Start-NYX.ps1 -Plain
@@ -25,11 +29,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Build failed. Do not start.' }
 
 On Linux run `python3.12 standalone/build.py`, then `.nyx/venv/bin/python -I standalone/launch.py --plain`. The build refuses to overwrite an existing candidate. If TypeScript runs out of memory, use a fresh clone with GOMAXPROCS=2 and GOMEMLIMIT=2600MiB. Check `http://127.0.0.1:8899/api/health` and open `http://127.0.0.1:8899/`. Stop with Ctrl+C.
 
-The launcher uses a dedicated virtual environment and home under `.nyx/`. It does not pull from Git, apply patches, import an old profile or stop another server. Port 8888 is reserved. Plain mode explicitly disables selection. Never point a test build at a live database.
+The disposable launcher uses a dedicated virtual environment and home under `.nyx/`. It does not pull from Git, apply patches, import an old profile or stop another server. Port 8888 is reserved. Plain mode explicitly disables selection. Never point a test build at a live database.
 
 ## Assisted verification still required
 
-After stopping the plain test, use an isolated copy of a compatible runtime, test models and a test Decision checkpoint. Set LLAMA_SERVER_PATH to a verified test binary if needed. Supply a local AI-Thinking Git library containing commit 59754cc741c754d0399803a213f18ca08e26ac1f. The original method files, personal data, model weights, training datasets and histories are external. They must never be committed to this public repository.
+The Windows launcher pins D:\NYX\runtime\llama.cpp\llama-server.exe for assisted tests. Verify actual GPU offload and select a compatible Decision checkpoint in the candidate. Supply a local AI-Thinking Git library containing commit 59754cc741c754d0399803a213f18ca08e26ac1f. The original method files, personal data, model weights, training datasets and histories are external. They must never be committed to this public repository.
 
 ~~~powershell
 .\Start-NYX.ps1 -Library 'D:\NYX\library\AI\AI-Thinking'
