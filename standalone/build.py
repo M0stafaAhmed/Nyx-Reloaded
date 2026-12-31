@@ -45,9 +45,10 @@ def main():
     run(uv, "pip", "install", "--python", PYTHON, "--no-deps", "--index-url",
         "https://download.pytorch.org/whl/cpu", "torch==2.16.0+cpu")
     deps = ROOT / "studio/backend/requirements/single-env"
-    overrides = ["--override", deps / "overrides-win32.txt"] if os.name == "nt" else []
+    # The standalone venv must satisfy MCP's Windows metadata for uv pip check.
+    # Keep the pywin32 pin in constraints.txt instead of the portable installer's shim.
     run(uv, "pip", "install", "--python", PYTHON, f"{wheel}[studio,huggingfacenotorch]",
-        "torch==2.16.0+cpu", "-c", deps / "constraints.txt", *overrides)
+        "torch==2.16.0+cpu", "-c", deps / "constraints.txt")
     run(uv, "pip", "check", "--python", PYTHON)
     run(PYTHON, "-B", "-m", "unittest", "discover", "-s", "standalone")
     print("Isolated CPU build ready. Use --plain for the initial smoke test.")
