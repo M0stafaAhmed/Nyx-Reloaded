@@ -44,7 +44,15 @@ Files and directories are preserved by relative path. This is a content backup. 
 
 ## 3. Test before switching
 
-On Windows, stop the previous server and use the following command from the updated checkout. Earlier standalone builds keep their original Python environment. The first assisted launch creates .nyx/venv-cu126 from the existing wheel and downloads the CUDA 12.6 packages (including about 2.4 GiB for torch). No frontend rebuild or second restore is needed. Each assisted launch runs a small CUDA calculation before starting Studio. If it fails, startup stops. Keep the original environment and backup. Use the PyTorch Decision API runtime for a local Clef checkpoint. The CUDA check does not verify a particular checkpoint or GGUF offload.
+On Windows, stop the previous server and use the following command from the updated checkout. Earlier standalone builds keep their original Python environment. The first assisted launch creates .nyx/venv-cu126 from the existing application wheel and checks local packages before downloading anything. No frontend rebuild or second restore is needed. Each assisted launch runs a small CUDA calculation before starting Studio. If it fails, startup stops. Keep the original environment and backup. Use the PyTorch Decision API runtime for a local Clef checkpoint. The CUDA check does not verify a particular checkpoint or GGUF offload.
+
+### Local package reuse
+
+Setup leaves the original Studio environment and its uv cache in place. It skips matching packages already installed in the candidate. It reads the old user's `%USERPROFILE%\.unsloth\studio\cache\uv\archive-v0` directly, so an older uv index version does not force a download. Only use this with your own trusted cache. RECORD hashes detect broken files but do not authenticate the publisher.
+
+The script checks names, versions, Python 3.12 Windows x64 wheel tags and recorded file hashes. It streams verified package contents into temporary wheels under `.nyx`, installs independent copies offline and removes the temporary wheels on normal exit. Allow several GiB of temporary disk space. The eligible dependency versions come from the Windows compatibility test in `windows-cu126-observed.txt` and the CUDA pins. The application always comes from the standalone wheel.
+
+Each of torch, torchvision and torchaudio can be reused independently. Only missing or unusable CUDA packages proceed to the next step. For those and remaining dependencies, uv tries its default cache offline before online resolution. Setup ignores inherited UV_CACHE_DIR and uses copy mode. Check for `NYX | Studio cache hit` or `NYX | Already installed`. A cold-cache torch download can be about 2.4 GiB. If the verified runtime already exists, startup goes straight to the CUDA check.
 
 ~~~powershell
 .\Start-NYX.ps1 -Restored -Port 8899

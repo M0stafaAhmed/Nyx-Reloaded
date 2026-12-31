@@ -14,16 +14,19 @@ class CudaTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.enterContext(patch("builtins.print"))
         base = Path(tmp.name).resolve()
         (base / "wheels").mkdir()
         self.wheel = base / "wheels/unsloth-test.whl"
         self.wheel.touch()
         gpu = base / "venv-cu126"
-        self.enterContext(patch.multiple(cuda, BASE=base, GPU=gpu, PYTHON=gpu/"Scripts/python.exe",
+        self.enterContext(patch.multiple(cuda, BASE=base, GPU=gpu, LEGACY=base/"old", PYTHON=gpu/"Scripts/python.exe",
                                          OWNER=gpu/".nyx-setup", READY=gpu/".nyx-ready"))
 
     def test_setup_retry_and_recheck(self):
         def run(args, **kwargs):
+            if kwargs.get("capture_output"):
+                return subprocess.CompletedProcess(args, 0, b"", b"")
             self.assertTrue(kwargs["check"])
             if args[1] == "venv":
                 cuda.PYTHON.parent.mkdir(parents=True)

@@ -1,12 +1,24 @@
 """Add a dedicated Windows CUDA runtime to an existing NYX standalone build."""
 import os
+from importlib import metadata
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+
+if __name__ == "__main__":
+    # Start-NYX invokes this file with -I, which omits the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import legacy_cache
+else:
+    from . import legacy_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / ".nyx"
+LEGACY = Path.home() / ".unsloth/studio/cache/uv/archive-v0"
+OBSERVED = Path(__file__).with_name("windows-cu126-observed.txt")
 GPU = BASE / "venv-cu126"
 PYTHON = GPU / "Scripts/python.exe"
 READY = GPU / ".nyx-ready"
@@ -34,6 +46,71 @@ def direct(path):
         raise SystemExit(f"Refusing redirected path: {path}")
 
 
+def run_uv(args, **kwargs):
+    # Never hand uv the original cache, even when launched from Studio's shell.
+    env = os.environ.copy()
+    for key in ("UV_CACHE_DIR", "UV_LINK_MODE", "UV_REINSTALL", "UV_REINSTALL_PACKAGE",
+                "UV_REFRESH", "UV_REFRESH_PACKAGE", "UV_UPGRADE", "UV_UPGRADE_PACKAGE"):
+        env.pop(key, None)
+    return subprocess.run([*args, "--no-config"], env=env, cwd=ROOT, **kwargs)
+
+
+def remaining(args):
+    # A download is useful only for missing artifacts. Never retry a failed
+    # installation (permissions, bad wheel, disk full) as a network operation.
+    result = run_uv([*args, "--offline"], capture_output=True)
+    if result.returncode == 0:
+        return
+    message = result.stderr.lower()
+    if not any(x in message for x in (b"no solution found", b"not found in the cache",
+                                      b"network connectivity is disabled", b"network is disabled",
+                                      b"not available in the cache")):
+        sys.stderr.write(result.stderr.decode(errors="replace"))
+        raise subprocess.CalledProcessError(result.returncode, args)
+    print("NYX | Resolving missing packages with uv", flush=True)
+    run_uv(args, check=True)
+
+
+def dependencies(uv, wheel):
+    versions = [s for s in OBSERVED.read_text("utf8").splitlines() if s and not s.startswith("#")]
+    pins = dict(s.split("==") for s in (*versions, *EXTRA, *TORCH))
+    # On restart skip work already completed in the dedicated CUDA venv.
+    installed = set()
+    for dist in metadata.distributions(path=[str(GPU / "Lib/site-packages")]):
+        name = re.sub(r"[-_.]+", "-", dist.metadata.get("Name", "")).lower()
+        if name in pins and dist.version == pins[name]:
+            installed.add(name)
+            del pins[name]
+    pip = [uv, "pip", "install", "--python", PYTHON, "--link-mode", "copy"]
+    print("NYX | Checking original Studio cache (read only)", flush=True)
+    with tempfile.TemporaryDirectory(dir=BASE, prefix="cached-") as work:
+        hits = legacy_cache.stage(LEGACY, Path(work), pins)
+        local = [f"{key}=={pins[key]}" for key in sorted(hits)]
+        if local:
+            run_uv([*pip, "--offline", "--no-index", "--no-deps", "--no-cache",
+                    "--find-links", work, *local], check=True)
+        print(f"NYX | Studio cache | {len(local)} compatible packages", flush=True)
+    missing = []
+    for spec in TORCH:
+        name = spec.split("==")[0]
+        if name in installed:
+            print("NYX | Already installed |", spec, flush=True)
+        elif name in hits:
+            print("NYX | Studio cache hit |", spec, flush=True)
+        else:
+            missing.append(spec)
+    if missing:
+        print("NYX | Check uv cache then fetch missing CUDA packages |", *missing, flush=True)
+        remaining([*pip, "--no-deps", "--index-url", INDEX, *missing])
+
+    # Installed pins satisfy the resolver. Ask for network access only if the
+    # standalone wheel's remaining dependencies cannot resolve offline.
+    request = [*pip, f"{wheel}[studio,huggingfacenotorch]", *TORCH, *EXTRA,
+               "-c", ROOT / "studio/backend/requirements/single-env/constraints.txt"]
+    remaining(request)
+    run_uv([uv, "pip", "check", "--python", PYTHON], check=True)
+
+
 def install(uv, wheel):
     for path in (BASE, BASE / "wheels", wheel, GPU, GPU / "Scripts", PYTHON, OWNER, READY):
         direct(path)
@@ -50,15 +127,10 @@ def install(uv, wheel):
         if not OWNER.is_file() or not PYTHON.is_file():
             raise SystemExit("Unrecognized CUDA environment. Preserving it unchanged.")
     else:
-        subprocess.run([uv, "venv", GPU, "--python", sys.executable], check=True, cwd=ROOT)
+        run_uv([uv, "venv", GPU, "--python", sys.executable, "--offline"], check=True)
         OWNER.touch(exist_ok=False)
     print("NYX | Preparing isolated CUDA 12.6 environment for Decision models", flush=True)
-    pip = [uv, "pip", "install", "--python", PYTHON]
-    subprocess.run([*pip, "--no-deps", "--index-url", INDEX, *TORCH], check=True, cwd=ROOT)
-    subprocess.run([*pip, f"{wheel}[studio,huggingfacenotorch]", *TORCH, *EXTRA,
-                    "-c", ROOT / "studio/backend/requirements/single-env/constraints.txt"],
-                   check=True, cwd=ROOT)
-    subprocess.run([uv, "pip", "check", "--python", PYTHON], check=True, cwd=ROOT)
+    dependencies(uv, wheel)
     probe()
     READY.touch(exist_ok=False)
 
