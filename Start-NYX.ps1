@@ -39,6 +39,15 @@ $Busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalPropertie
 if ($Busy.Port -contains $Port -or ($Restored -and $Busy.Port -contains 8888)) {
     throw "NYX port unavailable. Use another port or close your existing server first."
 }
+if ($Installed -and !$env:NYX_UPDATE_BOOT) {
+    # A fresh PowerShell process reads the selected revision after activation.
+    $startArgs = @('-Backend', $Backend)
+    if ($MaxVRAM) { $startArgs += '-MaxVRAM' }
+    if ($PSBoundParameters.ContainsKey('Library')) { $startArgs += @('-Library', $Library) }
+    & $Python -I -B (Join-Path $PSScriptRoot 'standalone/update_start.py') $Port @startArgs
+    if ($LASTEXITCODE -ne 0) { throw "NYX launcher exited with code $LASTEXITCODE" }
+    return
+}
 $env:NYX_CUDA_BUILD = 'cu126'
 if ($Installed -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.nyx/.nyx-installer'))) {
     $env:NYX_CUDA_BUILD = Get-NyxCudaBuild

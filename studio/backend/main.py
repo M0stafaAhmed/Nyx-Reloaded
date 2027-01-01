@@ -2682,6 +2682,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     if mlx_repairing:
         snapshot = None
     base = {
+        **({"nyx_boot": os.environ["NYX_UPDATE_BOOT"]} if os.environ.get("NYX_UPDATE_BOOT") else {}),
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),
         "service": "Unsloth UI Backend",
@@ -2797,6 +2798,11 @@ def studio_install_source(
     return redact_inventory_host_paths(
         get_studio_install_source_status(UNSLOTH_VERSION), via_api_key = via_api_key
     )
+
+
+if os.environ.get("NYX_STANDALONE") == "1" and os.environ.get("NYX_UPDATE_BOOT"):
+    from routes.nyx_updates import router as nyx_updates_router
+    app.include_router(nyx_updates_router, tags = ["NYX updates"])
 
 
 @app.get("/api/studio/update-status")

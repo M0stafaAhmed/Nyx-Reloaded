@@ -99,6 +99,7 @@ import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useNyxUpdateNotice } from "@/hooks/use-nyx-updates";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
 import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
 import { useTokenLimitIsOn } from "@/features/token-limit/store";
@@ -1244,13 +1245,14 @@ export function AppSidebar() {
   const closeMobileIfOpen = () => {
     if (isMobile) setOpenMobile(false);
   };
+  const nyxNotice = useNyxUpdateNotice(isOwner);
   const updateVersion = desktopUpdate?.info?.version;
   const tokenLimitIsOn = useTokenLimitIsOn();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
-    : updateVersion
+    : nyxNotice || updateVersion
       ? {
-          label: `${t("shell.updateAvailable")} · v${updateVersion.replace(/^v/, "")}`,
+          label: nyxNotice ?? `${t("shell.updateAvailable")} · v${updateVersion?.replace(/^v/, "")}`,
           updating: false,
           onClick: () => {
             if (desktopUpdate) {

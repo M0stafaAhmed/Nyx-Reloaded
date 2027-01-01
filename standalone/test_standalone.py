@@ -14,7 +14,7 @@ from utils import update_status
 
 
 class Standalone(unittest.TestCase):
-    def test_updates_stay_off(self):
+    def test_upstream_updates_stay_off(self):
         with patch.dict(os.environ, {"UNSLOTH_DISABLE_UPDATE_CHECK":"0",
                                      "UNSLOTH_STUDIO_FAKE_UPDATE":"999.0.0"}), \
                 patch.object(update_status, "detect_install_source", return_value="pypi"), \
@@ -25,7 +25,7 @@ class Standalone(unittest.TestCase):
             self.assertFalse(result["update_available"] or result["can_show_web_notification"])
             self.assertIsNone(update_status.get_latest_pypi_version().latest_version)
 
-    def test_browser_has_no_update_prompt(self):
+    def test_browser_has_no_upstream_update_prompt(self):
         for name, token in [("app/provider.tsx", "WebUpdateBanner"),
                             ("components/app-sidebar.tsx", "useWebUpdateOffer"),
                             ("features/settings/tabs/about-tab.tsx", "UpdateStudioInstructions")]:

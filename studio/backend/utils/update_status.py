@@ -219,7 +219,7 @@ def _is_version(value: str) -> bool:
 
 
 def get_studio_update_status(current_version: str) -> dict[str, Any]:
-    """NYX standalone never offers a Studio update, including in dev mode."""
+    """Disable upstream Studio updates. The installed NYX channel uses /api/nyx/updates."""
     return _status_response(
         current_version = current_version,
         latest_version = None,

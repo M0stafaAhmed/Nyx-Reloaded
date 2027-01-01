@@ -4,6 +4,25 @@ This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and 
 
 For an automatic restore on a fresh PC, see the [GitHub transfer guide](GITHUB-TRANSFER.md).
 
+## NYX Studio updates
+
+The Windows installation created by `Restore-NYX.ps1` uses Git on `main`. Its bundled Git, Node and Python handle updates for the signed-in owner on the installation computer. The channel checks only `https://github.com/M0stafaAhmed/Nyx-Reloaded.git`. It never downloads a personal backup, retrains a model or replaces the GPU environment. The portable GGUF runtime and the AI-Thinking data have separate lifecycles.
+
+### Enable an existing installation once
+
+For an older Git installation, finish your work and stop NYX. Download [Enable-NYX-Updates.cmd](https://github.com/M0stafaAhmed/Nyx-Reloaded/blob/main/Enable-NYX-Updates.cmd) outside the checkout, review it, and double-click it. Confirm the displayed folder with **Y**. This first step fast-forwards the checkout and starts the launcher to build the new interface. Keep the window open. The channel can roll back subsequent in-app changes. This first activation does not create a rollback of the prior source.
+
+The helper looks next to itself and in `NYX/source/NYX-Windows` under your user profile, `D:\` and `C:\`. If several installations are present, it stops. A ZIP alone has no Git revision. Use the [Git installation and connection guide](GITHUB-TRANSFER.md) for that case. Isolated test profiles and the upstream desktop shell do not run this channel.
+
+### Normal use
+
+- The sidebar checks after sign-in and every four hours while visible. A check also runs when returning to the tab. Successful checks are cached for 15 minutes. **Settings → About → Check for updates** requests a fresh check.
+- Select **Review changes** to see the GitHub comparison. **Install on next start** fetches the exact revision and displays a pending change. **Cancel scheduled change** clears it before the next launch. No update is installed just because a check found one.
+- Finish any active jobs and stop the server normally. Closing the browser tab alone may leave the server running. Use your usual NYX launcher. Source-only updates reuse the interface. Interface changes use a separate build and the npm cache, and may need internet access for missing dependencies. Keep several GB free for the build.
+- The launcher verifies the new process through the configured local health endpoint before recording success. A failed build leaves the previous code in place. A failed server start restores the previous code and interface when safe. An interrupted switch is checked on the next launch. If local files changed during recovery, keep them and inspect the launcher output before proceeding.
+- **Roll back to … on next start** schedules the preceding application revision. This covers application code and interface only. Keep separate backups of models, databases, chats and settings. The latest outcome is recorded in `.nyx/updates/last.json`. The updater leaves the previous interface in its transaction directory.
+- Local source edits, conflicting files, an unexpected origin, a different branch or diverged history stop the update. A change to the Python dependency manifest, backend requirements, portable tool pins or CUDA setup needs a compatible installer. No forced reset or upstream package upgrade runs.
+
 ## Optional local install
 
 1. Download the [standalone source ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/main.zip). Verify the source before running it. If Windows marks the downloaded archive as blocked, review its Properties before extracting. Use a new short folder such as `D:\NYX\source\NYX-Windows`. Keep this folder after installation.

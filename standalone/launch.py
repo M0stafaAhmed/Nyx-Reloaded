@@ -68,6 +68,8 @@ def environment(library: Path | None, restored=False, llama_server=None, data_ro
     if library:
         env["NYX_METHOD_REPO"] = str(library.resolve())
     if data_root is not None:
+        if os.environ.get("NYX_UPDATE_BOOT"):
+            env["NYX_UPDATE_BOOT"] = os.environ["NYX_UPDATE_BOOT"]
         env["NYX_MODEL_DIRECTORY"] = str(data_root / "models")
         if checkpoint:
             run = studio / "outputs" / checkpoint

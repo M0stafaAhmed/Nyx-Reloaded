@@ -27,6 +27,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
 import { InferenceEnginesSection } from "@/features/model-picker/components/inference-engines";
+import { NyxUpdateControl } from "../components/nyx-update-control";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { StandaloneEnvironmentSection } from "./resources-tab";
 import { SettingsRow } from "../components/settings-row";
@@ -153,11 +154,13 @@ export function AboutTab() {
               Unsloth Studio
             </a>{" "}with integrated Decision training and guided chat.
           </p>
-          <a className="text-xs underline" href="https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/consolidation/standalone" target="_blank" rel="noopener noreferrer">
+          <a className="text-xs underline" href="https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main" target="_blank" rel="noopener noreferrer">
             NYX source code
           </a>
         </div>
       </section>
+
+      <NyxUpdateControl />
 
       <StudioVersionSection
         desktopAppVersion={desktopAppVersion}

@@ -14,6 +14,12 @@ Use `.\Start-NYX.ps1 -Backend CUDA -MaxVRAM` for an [optional CUDA session](stan
 
 NYX is an independent custom build of Unsloth Studio. The browser About page links to the pinned upstream source, the NYX source and license information.
 
+## Update NYX from Studio
+
+The installed Windows Git edition checks [Nyx-Reloaded on main](https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main). Choose **Settings → About → Check for updates**. Review the commits and select **Install on next start**. Your current chat and training sessions keep running. After finishing work, stop NYX and open **Start-NYX.cmd** again. The launcher builds changed interface files before activating the new code and checks the new server.
+
+For an existing installation that predates the channel, stop NYX and [download Enable-NYX-Updates.cmd](https://github.com/M0stafaAhmed/Nyx-Reloaded/blob/main/Enable-NYX-Updates.cmd) using **Download raw file**. Run it from Downloads once. See [installation requirements, cancellation and rollback](standalone/INSTALL.md#nyx-studio-updates).
+
 ## Compare local Decision checkpoints
 
 Run `.\Compare-NYX.ps1` from the installed checkout. It finds the source beside the script and selects the ready CUDA Python environment using the same helper as Start-NYX. It does not install packages, start Studio, train models or change the active checkpoint.
@@ -37,7 +43,7 @@ Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for i
 - `native_r4/` and `r2/` implement the NYX selector, catalog, method handoff, training data checks and turn handling. The historical r1–r4 development code and tests are preserved.
 - `standalone/` builds and runs the isolated browser target. The original overlay scripts are historical tools. Do not run catalog-launch.ps1, stage.py, upstream setup scripts or a Studio updater to start this build.
 
-No checkout of Open WebUI, a separate Studio repository or a global Studio installation is required. The supported target here is browser + Python, not the upstream desktop shell. The browser update offer and instructions are removed, the Studio update status is disabled, and the bundled CLI refuses Studio updates. The retained upstream desktop and installer sources are not release targets.
+No checkout of Open WebUI, a separate Studio repository or a global Studio installation is required. The supported target here is browser + Python, not the upstream desktop shell. The browser offers the NYX channel only. Upstream Studio updates remain disabled in the browser and bundled CLI. The retained upstream desktop and installer sources are not release targets.
 
 ## Manual developer build
 
