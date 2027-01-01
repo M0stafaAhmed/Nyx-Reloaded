@@ -127,7 +127,7 @@ try {
         throw 'Check tracking or local commits before syncing data.'
     }
     Invoke-NyxGit status -sb --untracked-files=no
-    Write-Host "NYX | Connected at $(Invoke-NyxGit rev-parse --short HEAD). Future updates: git pull"
+    Write-Host "NYX | Connected at $(Invoke-NyxGit rev-parse --short HEAD). In NYX, use Settings > About > Check for updates."
 } finally {
     Pop-Location
 }

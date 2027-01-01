@@ -10,9 +10,11 @@ The Windows installation created by `Restore-NYX.ps1` uses Git on `main`. Its bu
 
 ### Enable an existing installation once
 
-For an older Git installation, finish your work and stop NYX. Download [Enable-NYX-Updates.cmd](https://github.com/M0stafaAhmed/Nyx-Reloaded/blob/main/Enable-NYX-Updates.cmd) outside the checkout, review it, and double-click it. Confirm the displayed folder with **Y**. This first step fast-forwards the checkout and starts the launcher to build the new interface. Keep the window open. The channel can roll back subsequent in-app changes. This first activation does not create a rollback of the prior source.
+If **Settings → About** already shows **Check for updates**, skip to [normal use](#normal-use).
 
-The helper looks next to itself and in `NYX/source/NYX-Windows` under your user profile, `D:\` and `C:\`. If several installations are present, it stops. A ZIP alone has no Git revision. Use the [Git installation and connection guide](GITHUB-TRANSFER.md) for that case. Isolated test profiles and the upstream desktop shell do not run this channel.
+For an older installed Git checkout on `main`, finish any active jobs and stop the server. Open PowerShell in the existing `NYX-Windows` folder. Run `.\Connect-NYX.ps1` once to check the remote and fast-forward the checkout. If it succeeds, run `.\Start-NYX.ps1` with your usual options and keep the window open while the interface builds. The first activation has no automatic rollback. Subsequent updates through Studio support rollback.
+
+For an extracted ZIP or a checkout on the old standalone branch, follow the [Git connection guide](GITHUB-TRANSFER.md#new-windows-pc) first. Isolated test profiles and the upstream desktop shell do not run this channel.
 
 ### Normal use
 
@@ -26,10 +28,10 @@ The helper looks next to itself and in `NYX/source/NYX-Windows` under your user 
 ## Optional local install
 
 1. Download the [standalone source ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/main.zip). Verify the source before running it. If Windows marks the downloaded archive as blocked, review its Properties before extracting. Use a new short folder such as `D:\NYX\source\NYX-Windows`. Keep this folder after installation.
-2. Double-click **Install-NYX.cmd**. It prepares private tools, asks for a free local port (Enter uses 8899, 8888 is reserved) and offers `D:\NYX` for data, or the user profile's NYX folder when drive D is absent. Choose a dedicated folder outside the source. It creates directories and copies missing files. Conflicts stop the import.
+2. Run `.\Install-NYX.ps1` in PowerShell from the extracted folder. It prepares private tools, asks for a free local port (Enter uses 8899, 8888 is reserved) and offers `D:\NYX` for data, or the user profile's NYX folder when drive D is absent. Choose a dedicated folder outside the source. It creates directories and copies missing files. Conflicts stop the import.
 3. Enter the path to your trusted private transfer folder if you made one below. Otherwise press Enter. You can supply the complete AI-Thinking Git directory, a GGUF file and a merged Clef Decision checkpoint individually. Use only trusted files. When prompted, explicitly accept setup mode if the library or checkpoint is unavailable. Setup mode opens the app with guided chat off. Rerun the installer later to add missing data.
 4. Keep the console open. It runs the frontend build, Python package build, CUDA check and tests. On success it starts NYX. Open the loopback URL shown and use the local first-login instructions. Keep the setup code private. Select the imported GGUF from the local models list and turn on thinking for guided chat. A first-launch Decision default is supplied when a checkpoint was imported. Saved settings take precedence.
-5. Stop with Ctrl+C. Next time, run **Start-NYX.cmd**. To change the saved port, rerun the installer with the server stopped. A one-time PowerShell override is `./Start-NYX.ps1 -Port 9001`. Do not use `-Restored` on a fresh PC.
+5. Stop with Ctrl+C. Next time, run `.\Start-NYX.ps1`. To change the saved port, rerun the installer with the server stopped. A one-time PowerShell override is `.\Start-NYX.ps1 -Port 9001`. Do not use `-Restored` on a fresh PC.
 
 ## Optional private transfer on the original PC
 
