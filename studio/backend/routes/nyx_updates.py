@@ -3,11 +3,12 @@ from functools import lru_cache
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
 from auth.policy import require_owner
+from standalone.nyx_changelog import changelog
 from standalone.update_channel import Channel, UpdateError
 from utils.account_context import current_account
 from utils.client_ip import is_direct_local_request
@@ -58,6 +59,19 @@ def respond(action=None, selected=None, refresh=False):
 @router.get("")
 def status(refresh: bool = False):
     return respond(refresh=refresh)
+
+
+@router.get("/changelog")
+def release_notes(current: str = Query(pattern="^[0-9a-f]{40}$"),
+                  target: str = Query(pattern="^[0-9a-f]{40}$")):
+    try:
+        return dict(current=current, target=target,
+                    releases=changelog(installed_channel(), current, target))
+    except UpdateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (OSError, ValueError, KeyError) as exc:
+        log.exception("Cannot read NYX release notes")
+        raise HTTPException(500, "Could not read the NYX release notes.") from exc
 
 
 @router.post("/{action}")

@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from standalone import update_channel as updates
+from standalone import nyx_changelog as notes
 from standalone.update_start import Installer, ready
 
 
@@ -67,11 +68,61 @@ class UpdateChannelTests(unittest.TestCase):
     def commit(self, message, path="app.py", text=None):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text or f"version = '{message}'\n")
+        file.write_text(text or f"version = '{message}'\n", encoding="utf8")
         git(self.repo, "add", "--", path)
         git(self.repo, "commit", "-qm", message)
         git(self.repo, "update-server-info")
         return git(self.repo, "rev-parse", "HEAD")
+
+    def test_review_is_read_only_and_scheduled_notes_work_offline(self):
+        document = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf8")
+        target = self.commit("Publish notes", "CHANGELOG.md", document)
+        self.assertEqual(self.c.status()["latest"], target)
+        with patch.object(notes, "published_notes", return_value=notes.parse_notes(document)) as remote:
+            preview = notes.changelog(self.c, self.before, target)
+            remote.assert_called_once_with(target)
+            self.assertTrue(preview[0]["groups"])
+            self.assertEqual(self.c.head(), self.before)
+            self.assertFalse(self.c.pending.exists())
+            self.assertFalse(self.c.journal.exists())
+            self.assertFalse((self.root / "CHANGELOG.md").exists())
+            self.c.queue(self.before, target)
+            self.commit("new main")
+            self.assertEqual(notes.changelog(self.c, self.before, target), preview)
+            job = self.c.prepare()
+            self.c.finish(job, False, "ok")
+            self.assertEqual(notes.changelog(self.c, target, target), preview)
+            self.c.queue(target, self.before, rollback=True)
+            self.assertEqual(notes.changelog(self.c, target, self.before), [])
+            remote.assert_called_once_with(target)
+
+    def test_review_shows_only_new_entries_across_skipped_releases(self):
+        original = "## 2027-01-01 — First\n### Added\n- First item\n"
+        installed = self.commit("Add changelog", "CHANGELOG.md", original)
+        self.c.queue(self.before, installed)
+        self.c.finish(self.c.prepare(), False, "ok")
+        second = "## 2027-01-02 — Second\n### Fixed\n- Second item\n" + original
+        self.commit("Second", "CHANGELOG.md", second)
+        third = "## 2027-01-02 — Third\n### Changed\n- Third item\n" + second
+        target = self.commit("Third", "CHANGELOG.md", third)
+        self.c.queue(installed, target)
+        self.assertEqual([r["title"] for r in notes.changelog(self.c, installed, target)],
+                         ["Third", "Second"])
+        self.assertEqual(notes.changelog(self.c, installed, installed), notes.parse_notes(original))
+        with self.assertRaises(updates.UpdateError):
+            notes.changelog(self.c, installed, self.before)
+
+    def test_changelog_rejects_unknown_or_stale_selections(self):
+        with patch.object(notes, "published_notes") as remote:
+            with self.assertRaises(updates.UpdateError):
+                notes.changelog(self.c, self.before, self.after)
+            self.c.status()
+            for current, target in ((self.before, "main"), (self.after, self.before),
+                                    (self.before, "a" * 40)):
+                with self.assertRaises(updates.UpdateError):
+                    notes.changelog(self.c, current, target)
+            remote.assert_not_called()
+            self.assertFalse(self.c.pending.exists())
 
     def test_both_directions_pin_the_exact_commit(self):
         self.assertEqual(self.c.status()["latest"], self.after)

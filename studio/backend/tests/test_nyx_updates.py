@@ -43,7 +43,18 @@ class TestUpdatePermissions(unittest.TestCase):
                     self.assertEqual(client.post(api + "/queue", headers=headers, json=data).status_code, 403)
                 for bad in (dict(data, url="other"), dict(data, target="main")):
                     self.assertEqual(client.post(api + "/queue", headers=local, json=bad).status_code, 422)
+                notes = api + "/changelog"
+                self.assertIn(client.get(notes, params=data).status_code, [401, 403])
+                for denied in (user, proxy):
+                    self.assertEqual(client.get(notes, params=data, headers=denied).status_code, 403)
+                for bad in (dict(data, current="main"), dict(data, target="../other")):
+                    self.assertEqual(client.get(notes, params=bad, headers=owner).status_code, 422)
                 channel.assert_not_called()
+                with patch.object(routes, "changelog", return_value=[]) as read_notes:
+                    response = client.get(notes, params=data, headers=owner)
+                    self.assertEqual(response.json(), dict(data, releases=[]))
+                    read_notes.assert_called_once_with(channel.return_value, data["current"], data["target"])
+                    channel.return_value.queue.assert_not_called()
                 channel.return_value.status.return_value = data
                 self.assertEqual(client.post(api + "/queue", headers=local, json=data).status_code, 200)
                 channel.return_value.queue.assert_called_once_with(data["current"], data["target"], rollback=False)

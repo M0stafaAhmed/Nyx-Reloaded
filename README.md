@@ -16,7 +16,7 @@ NYX is an independent custom build of Unsloth Studio. The browser About page lin
 
 ## Update NYX from Studio
 
-The installed Windows Git edition checks [Nyx-Reloaded on main](https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main). Choose **Settings → About → Check for updates**. Review the commits and select **Install on next start**. Your current chat and training sessions keep running.
+The installed Windows Git edition checks [Nyx-Reloaded on main](https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main). Choose **Settings → About → Check for updates**. Open **Review changes** to read the [NYX changelog](CHANGELOG.md) inside Studio. Select **Install on next start** when you're ready. Your current chat and training sessions keep running.
 
 Finish any active jobs, stop the server with Ctrl+C and run `.\Start-NYX.ps1` in PowerShell with your usual options. The launcher rebuilds the interface only when needed and checks the new server. Return to **Settings → About** to confirm the installed revision. See the [update guide](standalone/INSTALL.md#nyx-studio-updates) for older installations, cancellation and rollback.
 

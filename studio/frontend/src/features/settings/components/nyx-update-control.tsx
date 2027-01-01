@@ -2,8 +2,7 @@ import { Button } from "@/components/ui/button";
 import { useIsAccountOwner } from "@/features/auth";
 import { localNyx, useNyxUpdates } from "@/hooks/use-nyx-updates";
 import { useEffect } from "react";
-
-const repository = "https://github.com/M0stafaAhmed/Nyx-Reloaded";
+import { NyxChangelog } from "./nyx-changelog";
 
 export function NyxUpdateControl() {
   const owner = useIsAccountOwner();
@@ -18,6 +17,7 @@ export function NyxUpdateControl() {
   const previous = status?.previous;
   const current = status?.current;
   const available = latest && latest !== current && !pending && !error;
+  const reviewTarget = pending?.target ?? (available ? latest : current);
   const message = busy === "check" ? "Checking GitHub…" :
     busy === "cancel" ? "Cancelling…" :
     busy ? "Verifying the selected revision…" :
@@ -61,12 +61,18 @@ export function NyxUpdateControl() {
           onClick={() => void request("cancel", pending.target)}>Cancel scheduled change</Button>}
         {previous && !pending && <Button size="sm" variant="outline" disabled={!!busy}
           onClick={() => void request("rollback", previous)}>Roll back to {previous.slice(0, 8)} on next start</Button>}
-        {available && <a className="text-xs underline" target="_blank" rel="noopener noreferrer"
-          href={`${repository}/compare/${current}...${latest}`}>Review changes</a>}
         {status?.checked && !pending && <span className="text-xs text-muted-foreground">
           Checked {new Date(status.checked).toLocaleString()}
         </span>}
       </div>
+      {current && reviewTarget && (
+        <NyxChangelog
+          key={`${current}-${reviewTarget}-${pending ? "scheduled" : "checked"}`}
+          current={current}
+          target={reviewTarget}
+          rollback={!!pending?.rollback}
+        />
+      )}
     </section>
   );
 }
