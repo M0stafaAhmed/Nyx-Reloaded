@@ -14,6 +14,18 @@ Use `.\Start-NYX.ps1 -Backend CUDA -MaxVRAM` for an [optional CUDA session](stan
 
 NYX is an independent custom build of Unsloth Studio. The browser About page links to the pinned upstream source, the NYX source and license information.
 
+## Compare local Decision checkpoints
+
+Run `.\Compare-NYX.ps1` from the installed checkout. It finds the source beside the script and selects the ready CUDA Python environment using the same helper as Start-NYX. It does not install packages, start Studio, train models or change the active checkpoint.
+
+1. Enter the number of checkpoints to compare. Press Enter for two.
+2. Pick each checkpoint by number or paste its full folder path. The list comes from `data/nyx/outputs` under the data root in `.nyx/install.json`. You can also enter a folder outside that list.
+3. Enter one evaluation JSONL file. Use requests held out from every selected training run. The scores cover the route and supplied candidates only. A matching training-file hash triggers a warning, but a different hash does not rule out overlap.
+
+The script loads one model at a time. It prints scores and paired exact-match counts for every pair, then saves a timestamped JSON report in `.nyx/reports`. Use `-ReportDir` to change that destination. Reports contain local paths and should stay out of Git.
+
+For noninteractive comparisons, pass `-Checkpoints @($a, $b, $c) -Dataset $file` or use the original `-CheckpointA $a -CheckpointB $b -Dataset $file`. To check a dataset without loading checkpoints, run `.\Compare-NYX.ps1 -AuditOnly -Dataset $file`. Explicit `-NYXRoot` and `-Python` overrides are still available for custom layouts.
+
 ## Windows backup and standalone test
 
 Follow the [offline recovery and acceptance guide](standalone/RECOVERY.md) for inspection, backup, verified restore, launch and rollback. Start-NYX.ps1 -Restored uses the staged profile at D:\NYX\data\studio, the existing llama.cpp executable and port 8899. Manual test builds without installer settings default to the disposable profile. The build does not migrate anything.
