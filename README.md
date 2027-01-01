@@ -25,7 +25,8 @@ Finish any active jobs, stop the server with Ctrl+C and run `.\Start-NYX.ps1` in
 Run `.\Compare-NYX.ps1` from the installed checkout. It finds the source beside the script and selects the ready CUDA Python environment using the same helper as Start-NYX. It does not install packages, start Studio, train models or change the active checkpoint.
 
 1. Enter the number of checkpoints to compare. Press Enter for two.
-2. Pick each checkpoint by number or paste its full folder path. The list comes from `data/nyx/outputs` under the data root in `.nyx/install.json`. You can also enter a folder outside that list.
+2. Pick numbers in the order you want to compare them. For four checkpoints, `14 5 6 7`, `14,5,6,7`, `14-5-6-7`, `14/5/6/7` and `[14][5][6][7]` all select the same four entries. You can mix separators or enter a few numbers at a time. A dash separates two choices, so `5-7` selects only 5 and 7. If a line contains duplicate, invalid or excess numbers, re-enter that line. Earlier lines stay selected.
+   The menu lists complete checkpoints from `data/nyx/outputs` under the data root in `.nyx/install.json`. You can also paste one full folder path per line, including paths with spaces or commas. Check the displayed order before supplying the dataset.
 3. Enter one evaluation JSONL file. Use requests held out from every selected training run. The scores cover the route and supplied candidates only. A matching training-file hash triggers a warning, but a different hash does not rule out overlap.
 
 The script loads one model at a time. It prints scores and paired exact-match counts for every pair, then saves a timestamped JSON report in `.nyx/reports`. Use `-ReportDir` to change that destination. Reports contain local paths and should stay out of Git.

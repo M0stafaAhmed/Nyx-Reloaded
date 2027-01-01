@@ -1,5 +1,16 @@
 # NYX changelog
 
+## 2027-01-01 — Select several checkpoints at once
+
+### Added
+
+- In Compare-NYX.ps1, enter several checkpoint numbers on one line. Try 14 5 6 7 or 14,5,6,7. You can also use slashes, dashes or a mix of separators. A dash selects the two numbers you type.
+- The menu shows examples, tracks how many choices remain and lists the comparison order before asking for the evaluation file.
+
+### Changed
+
+- A mistake only clears the line you just entered. You can still select one checkpoint at a time or paste one full folder path per line.
+
 ## 2027-01-01 — Release notes in Studio
 
 ### Added

@@ -66,7 +66,8 @@ class ComparisonLauncher(unittest.TestCase):
         self.base = self.root / ".nyx"
         self.base.mkdir()
         (self.base / "install.json").write_text(json.dumps({"root": str(self.data)}))
-        self.folders = [self.data / "data/nyx/outputs" / label for label in ("A one", "B", "C")]
+        names = ["A one", "B", "C"] + [f"Run {n:02d}" for n in range(4, 16)]
+        self.folders = [self.data / "data/nyx/outputs" / label for label in names]
         for path in self.folders:
             path.mkdir(parents=True)
             for name in ("joint_head.safetensors", "model.safetensors"):
@@ -101,6 +102,45 @@ class ComparisonLauncher(unittest.TestCase):
         self.assertIn("venv-cu128", log)
         self.assertIn("already selected", log)
         self.assertEqual(argv[-3:], [str(self.folders[i]) for i in (1, 2, 0)])
+
+    def test_four_choices_on_one_line_then_prompt_for_dataset(self):
+        self.interpreter("venv-cu128")
+        expected = [str(self.folders[n - 1]) for n in (14, 5, 6, 7)]
+        for answer in ("14 5 6 7", "14,5,6,7", "14-5-6-7", "14/5/6/7", "14, 5 - 6 / 7",
+                       "[14] [5] [6] [7]", "[14][5][6][7]", "[14],[5],[6],[7]", "14;5|6+7"):
+            with self.subTest(answer=answer):
+                log, argv = self.launch(reply=f"4\n{answer}\n{self.dataset}\n")
+                self.assertEqual(argv[:2], ["--dataset", str(self.dataset)])
+                self.assertEqual(argv[argv.index("--") + 1:], expected)
+                self.assertIn("Use spaces or punctuation", log)
+                self.assertIn("1-3 skips 2", log)
+                self.assertIn("Comparison order", log)
+                self.assertNotIn("Nothing from this line", log)
+
+    def test_bad_line_is_atomic_and_earlier_selections_survive(self):
+        self.interpreter("venv-cu128")
+        log, argv = self.launch("-Dataset", self.dataset, reply=(
+            "4\n14\n5 5\n5 14\n5 0\n5 16\n5 99999999999999999999\n"
+            "5 6 7 8\n5,,6\n-5\n5/\n[5\n5-7\n6\n"
+        ))
+        self.assertEqual(log.count("Nothing from this line"), 10)
+        self.assertIn("already selected", log)
+        self.assertIn("Only 3 more needed", log)
+        self.assertIn("3 of 4 selected", log)
+        self.assertEqual(argv[argv.index("--") + 1:], [str(self.folders[n - 1]) for n in (14, 5, 7, 6)])
+
+    def test_mixed_numbers_and_literal_paths(self):
+        self.interpreter("venv-cu128")
+        external = self.data / "V6, final [5-7]"
+        numeric = self.data / "1-2"
+        external.mkdir()
+        numeric.mkdir()
+        _, argv = self.launch("-Dataset", self.dataset, reply=f'4\n2/3\n"{external}"\n1-2\n')
+        self.assertEqual(argv[argv.index("--") + 1:],
+                         [str(self.folders[1]), str(self.folders[2]), str(external), str(numeric)])
+        # A missing A must never let batch input replace an explicit B.
+        _, argv = self.launch("-CheckpointB", external, "-Dataset", self.dataset, reply="2,3\n5\n")
+        self.assertEqual(argv[-2:], [str(self.folders[4]), str(external)])
 
     def test_two_default_and_previous_cli(self):
         self.interpreter("venv-cu126")

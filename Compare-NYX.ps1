@@ -45,28 +45,63 @@ function Get-NyxComparisonChoices {
     }
 }
 
-function Read-NyxComparisonPath([string]$Prompt, [string]$Kind, [string]$Value) {
+function ConvertFrom-NyxCheckpointInput([string]$Text, [int]$Remaining) {
+    # A single menu number keeps its original meaning. Preserve literal paths,
+    # including existing folders with names like '1, 2' or '5-7'.
+    if ($Text -notmatch '[0-9]' -or $Text -notmatch '^[0-9\s\p{P}\p{S}]+$') { return $Text }
+    if ($Text -notmatch '^[0-9]+$' -and
+        (Test-Path -LiteralPath $Text -PathType Container -ErrorAction SilentlyContinue)) {
+        return $Text
+    }
+
+    # Accept the printed labels too, including adjacent ones like [14][5].
+    $line = $Text -replace '\]\[', '] ['
+    $line = $line -replace '(?<![0-9])\[([0-9]+)\](?![0-9])', '$1'
+    if ($line -match '[\[\]]') { throw 'Use numbers such as 1 2 or [1] [2].' }
+    # One punctuation mark or symbol, with optional spaces, or whitespace alone.
+    $tokens = $line -split '\s*[\p{P}\p{S}]\s*|\s+'
+    if ($tokens -contains '') { throw 'Use one separator between numbers, for example 1,2 or 1/2.' }
+    if ($tokens.Count -gt $Remaining) {
+        throw "You entered $($tokens.Count) numbers. Only $Remaining more needed."
+    }
+    $paths = foreach ($token in $tokens) {
+        $index = 0
+        if (![int]::TryParse($token, [ref]$index) -or $index -lt 1 -or $index -gt $choices.Count) {
+            throw "Checkpoint '$token' is not on the list. Choose a listed number or enter a folder path."
+        }
+        $choices[$index - 1].FullName
+    }
+    return $paths
+}
+
+function Read-NyxComparisonPath([string]$Prompt, [string]$Kind, [string]$Value, [int]$Remaining = 1) {
     while ($true) {
         $path = $Value
         if (!$path) { $path = Read-Host $Prompt }
         if (!$path) { throw 'Cancelled.' }
         $path = $path.Trim().Trim('"').Trim("'")
-        if (!$Value -and $Kind -eq 'Container' -and $path -match '^[0-9]+$') {
-            $index = 0
-            if (![int]::TryParse($path, [ref]$index) -or $index -lt 1 -or $index -gt $choices.Count) {
-                Write-Warning 'Choose a listed number or enter a folder path.'
-                continue
+        try {
+            $paths = if (!$Value -and $Kind -eq 'Container') {
+                ConvertFrom-NyxCheckpointInput $path $Remaining
+            } else { $path }
+            # Commit a line only after every folder passes validation.
+            $batch = @()
+            foreach ($item in $paths) {
+                if (!$item -or !(Test-Path -LiteralPath $item -PathType $Kind)) {
+                    throw "Cannot find $Kind at $item"
+                }
+                $resolved = (Get-Item -LiteralPath $item).FullName
+                if ($Kind -eq 'Container' -and ($selected -contains $resolved -or $batch -contains $resolved)) {
+                    throw "Checkpoint already selected: $resolved"
+                }
+                $batch += $resolved
             }
-            $path = $choices[$index - 1].FullName
+            return $batch
+        } catch {
+            if ($Value) { throw }
+            Write-Warning $_.Exception.Message
+            if ($Kind -eq 'Container') { Write-Host 'Nothing from this line was added. Try again.' }
         }
-        $problem = "Cannot find $Kind at $path"
-        if ($path -and (Test-Path -LiteralPath $path -PathType $Kind)) {
-            $resolved = (Get-Item -LiteralPath $path).FullName
-            if ($Kind -ne 'Container' -or $selected -notcontains $resolved) { return $resolved }
-            $problem = "Checkpoint already selected: $resolved"
-        }
-        if ($Value) { throw $problem }
-        Write-Warning $problem
     }
 }
 
@@ -110,16 +145,30 @@ if (!$AuditOnly) {
             Write-Warning 'Enter a whole number of at least 2.'
         }
     }
-    if (!$Checkpoints -or !$Checkpoints[0] -or !$Checkpoints[1]) {
+    $interactive = !$Checkpoints -or ($Checkpoints -contains $null) -or ($Checkpoints -contains '')
+    if ($interactive) {
         $choices = @(Get-NyxComparisonChoices)
         for ($i = 0; $i -lt $choices.Count; $i++) {
             Write-Host ('  [{0}] {1}' -f ($i + 1), $choices[$i].Name)
         }
+        if ($choices.Count -gt 1 -and !$Checkpoints) {
+            Write-Host 'Enter numbers in comparison order, together or one per line.'
+            Write-Host 'Use spaces or punctuation, e.g. "1 2", "1,2", "1-2", "1/2" or "[1][2]".'
+            Write-Host 'You can mix separators. A dash selects just the two numbers, so 1-3 skips 2.'
+        }
+        Write-Host 'You can also paste one full checkpoint folder path per line.'
     }
-    for ($i = 0; $i -lt $count; $i++) {
-        $value = if ($Checkpoints) { $Checkpoints[$i] }
-        $prompt = "Checkpoint $($i + 1) of $count (number or folder path)"
-        $selected += Read-NyxComparisonPath $prompt Container $value
+    while ($selected.Count -lt $count) {
+        $value = if ($Checkpoints) { $Checkpoints[$selected.Count] }
+        $remaining = if ($Checkpoints) { 1 } else { $count - $selected.Count }
+        $prompt = "$($selected.Count) of $count selected. Enter numbers or one folder path ($remaining left)"
+        $selected += Read-NyxComparisonPath $prompt Container $value $remaining
+    }
+    if ($interactive) {
+        Write-Host 'Comparison order:'
+        for ($i = 0; $i -lt $selected.Count; $i++) {
+            Write-Host ('  {0}. {1}' -f ($i + 1), $selected[$i])
+        }
     }
 }
 $Dataset = Read-NyxComparisonPath 'Evaluation JSONL file (full path)' Leaf $Dataset
