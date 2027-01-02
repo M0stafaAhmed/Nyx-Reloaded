@@ -16,6 +16,23 @@ class InvalidWheel(ValueError):
     pass
 
 
+TORCH_PACKAGES = {"torch", "torchvision", "torchaudio"}
+
+
+def rejection(label, info, error):
+    # Do not print raw CSV rows, file contents or absolute workstation paths.
+    if isinstance(error, InvalidWheel):
+        reason = str(error)
+    elif isinstance(error, (FileNotFoundError, NotADirectoryError)):
+        reason = "missing file"
+        leaf = Path(error.filename).name if error.filename else ""
+        if re.fullmatch(r"[\w.+-]{1,100}", leaf):
+            reason += f" ({leaf})"
+    else:
+        reason = "malformed package record"
+    print(f"NYX | {label} | rejected {info.name} | {reason}", flush=True)
+
+
 def redirected(path):
     info = path.lstat()
     return stat.S_ISLNK(info.st_mode) or bool(
@@ -55,6 +72,28 @@ def checkouts(source, marker=".nyx"):
                 yield folder
 
 
+def torch_in_site(site, variant, *, report=None):
+    if not site.is_dir():
+        if report:
+            print(f"NYX | {report} | environment not found")
+        return
+    if site.resolve() != site or redirected(site):
+        if report:
+            print(f"NYX | {report} | redirected environment skipped")
+        return
+    seen = []
+    for info in sorted(site.glob("torch*-*.dist-info")):
+        key, _, version = info.name.removesuffix(".dist-info").partition("-")
+        if key.lower() not in TORCH_PACKAGES or not info.is_dir() or redirected(info):
+            continue
+        if re.fullmatch(r"[\w.+!]+", version, re.ASCII):
+            seen.append(f"{key}=={version}")
+        if version.endswith("+" + variant):
+            yield info
+    if report:
+        print(f"NYX | {report} | " + (", ".join(seen) or "no PyTorch metadata found"))
+
+
 def installed_torch(source, variant):
     if variant not in ("cu126", "cu128"):
         raise ValueError("Unsupported CUDA variant")
@@ -63,12 +102,7 @@ def installed_torch(source, variant):
         # the exact requested CUDA suffix and pass the same pin and RECORD checks.
         for env in (f"venv-{variant}", "venv"):
             site = checkout / ".nyx" / env / "Lib/site-packages"
-            if not site.is_dir() or site.resolve() != site or redirected(site):
-                continue
-            for info in sorted(site.glob(f"torch*-*+{variant}.dist-info")):
-                if (info.name.partition("-")[0].lower() in {"torch", "torchaudio", "torchvision"}
-                        and info.is_dir() and not redirected(info)):
-                    yield info
+            yield from torch_in_site(site, variant)
 
 
 def installed_record(info, raw, key):
@@ -112,6 +146,8 @@ def pack(info, destination, pins, *, installed=False):
         raise InvalidWheel("identity mismatch")
     tags = BytesParser().parsebytes(wheel).get_all("Tag", [])
     tag = next((t for t in tags if compatible_tag(t)), None)
+    if not tag and key in TORCH_PACKAGES:
+        raise InvalidWheel("incompatible wheel tag for Windows x64 and Python 3.12")
     if not tag:
         return None
     writer_context = nullcontext()
@@ -125,7 +161,7 @@ def pack(info, destination, pins, *, installed=False):
     if installed:
         raw = installed_record(info, raw, key)
     required = {info.name + "/METADATA", info.name + "/WHEEL", record}
-    if key in {"torch", "torchaudio", "torchvision"}:
+    if key in TORCH_PACKAGES:
         required.add(f"{key}/__init__.py")
     seen = set()
     # ZIP_STORED streams large DLLs to disk once. No wheels or links are written
@@ -143,8 +179,10 @@ def pack(info, destination, pins, *, installed=False):
                     archive.writestr(path, raw)
                 continue
             src = source_file(root, path)
-            if not checksum.startswith("sha256=") or src.stat().st_size != int(size):
-                raise InvalidWheel("invalid size or digest")
+            if not checksum.startswith("sha256="):
+                raise InvalidWheel("no SHA-256 for recorded file")
+            if src.stat().st_size != int(size):
+                raise InvalidWheel("file size mismatch")
             h = hashlib.sha256()
             sink = archive.open(path, "w", force_zip64=int(size) >= 2**31) if archive is not None else nullcontext()
             with sink as writer, src.open("rb") as reader:
@@ -161,7 +199,7 @@ def pack(info, destination, pins, *, installed=False):
     return key
 
 
-def stage_archive(source, destination, pins):
+def stage_archive(source, destination, pins, label):
     hits = set()
     if not pins or not source.is_dir():
         return hits
@@ -177,8 +215,8 @@ def stage_archive(source, destination, pins):
                 continue
             try:
                 key = pack(info, destination, pins)
-            except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error):
-                print("NYX | Skipping incomplete cached wheel", info.name, flush=True)
+            except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error) as exc:
+                rejection(label, info, exc)
                 continue
             if key:
                 hits.add(key)
@@ -193,6 +231,21 @@ def windows_uv_archive():
         return Path(local) / "uv/cache/archive-v0"
 
 
+def collect_installed(infos, label, destination, pins, hits):
+    for info in infos:
+        name = info.name.partition("-")[0].lower()
+        if name in hits or name not in pins:
+            continue
+        try:
+            key = pack(info, destination, pins, installed=True)
+        except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error) as exc:
+            rejection(label, info, exc)
+            continue
+        if key:
+            print(f"NYX | Verified local package: {info.name} ({label})", flush=True)
+            hits[key] = label
+
+
 def collect(source, destination, pins, seed, variant):
     """Resolve each package once, in the same order for preview and installation."""
     hits = {}
@@ -201,17 +254,7 @@ def collect(source, destination, pins, seed, variant):
         root = Path(seed)
         if not root.is_absolute() or root.resolve() != root or redirected(root):
             raise SystemExit("Invalid NYX package source")
-        for info in installed_torch(root, variant):
-            if info.name.partition("-")[0].lower() in hits:
-                continue
-            try:
-                key = pack(info, destination, pins, installed=True)
-            except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error):
-                print("NYX | Unusable installed package, checking other caches:", info.name, flush=True)
-                continue
-            if key:
-                print("NYX | Verified local package:", info.name, flush=True)
-                hits[key] = "previous NYX environment"
+        collect_installed(installed_torch(root, variant), "previous NYX environment", destination, pins, hits)
         for name in ("data/nyx", "data/studio"):
             archives.append((root / name / "cache/uv/archive-v0", f"{name} uv cache"))
         for checkout in checkouts(root):
@@ -219,15 +262,26 @@ def collect(source, destination, pins, seed, variant):
     archives.append((source, "Studio uv cache"))
     for folder, label in archives:
         remaining = {k: v for k, v in pins.items() if k not in hits}
-        for key in stage_archive(folder, destination, remaining):
+        for key in stage_archive(folder, destination, remaining, label):
             hits[key] = label
     if seed:
         # The normal uv resolver still handles all other packages and cache formats.
         folder = windows_uv_archive()
-        missing = {k: pins[k] for k in ("torch", "torchvision", "torchaudio") if k in pins and k not in hits}
+        missing = {k: pins[k] for k in TORCH_PACKAGES if k in pins and k not in hits}
         if folder and missing:
-            for key in stage_archive(folder, destination, missing):
+            for key in stage_archive(folder, destination, missing, "Windows uv cache"):
                 hits[key] = "Windows uv cache"
+        # Early native_r4 builds launched the original Studio interpreter directly.
+        # Inspect only its recorded package files. Never launch it or use its PATH.
+        environments = [(root / "decision/.venv", "NYX Decision environment")]
+        if source.parts[-3:] == ("cache", "uv", "archive-v0") and len(source.parts) > 3:
+            environments.append((source.parents[2] / "unsloth_studio", "original Studio environment"))
+        for env, label in environments:
+            if not (TORCH_PACKAGES.intersection(pins) - hits.keys()):
+                break
+            site = env / "Lib/site-packages"
+            infos = torch_in_site(site, variant, report=label if destination is None else None)
+            collect_installed(infos, label, destination, pins, hits)
     return hits
 
 

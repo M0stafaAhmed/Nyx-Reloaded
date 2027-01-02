@@ -54,7 +54,7 @@ class LegacyCache(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.enterContext(patch("builtins.print"))
+        self.log = self.enterContext(patch("builtins.print"))
         self.enterContext(patch("sys.stderr"))
         base = Path(tmp.name).resolve()
         self.old = base / "original/cache/uv/archive-v0"
@@ -112,6 +112,71 @@ class LegacyCache(unittest.TestCase):
         self.assertTrue(all("--offline" in a for a in self.calls if "install" in a))
         self.assertFalse(any("--index-url" in a for a in self.calls))
         self.assertEqual(before, {p: p.read_bytes() for p in source.rglob("*") if p.is_file()})
+
+    def test_original_studio_supplies_only_missing_packages_with_copy(self):
+        source = self.base.parent / "NYX-legacy"
+        source.mkdir()
+        site = self.old.parents[2] / "unsloth_studio/Lib/site-packages"
+        pins = dict(spec.split("==") for spec in cuda.TORCH)
+        for spec in cuda.TORCH:
+            installed_copy(site, spec)
+        # Reproduce one damaged archive and a valid audio wheel in another cache.
+        self.local(cuda.TORCH[1])
+        (self.old / "torchvision/torchvision/__init__.py").write_bytes(b"# broken\n")
+        fake_wheel(self.user_cache / "valid", "torchaudio", pins["torchaudio"])
+        def files():
+            return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.base.parent.rglob("*") if p.is_file()}
+        before = files()
+        self.assertEqual(legacy_cache.collect(self.old, None, pins, None, cuda.VARIANT), {})
+        self.assertEqual(legacy_cache.collect(self.old, None, pins, source, cuda.VARIANT), {
+            "torch": "original Studio environment", "torchvision": "original Studio environment",
+            "torchaudio": "Windows uv cache"})
+        messages = "\n".join(str(args[0]) for args, _ in self.log.call_args_list)
+        self.assertIn("Studio uv cache | rejected torchvision-", messages)
+        self.assertIn("digest mismatch", messages)
+        with patch.dict(os.environ, NYX_LOCAL_PACKAGE_SOURCE=str(source)), \
+             patch.object(subprocess, "run", side_effect=self.run_command):
+            cuda.dependencies("uv", self.wheel)
+        self.assertFalse(any("--index-url" in a for a in self.calls))
+        self.assertTrue(all("--offline" in a for a in self.calls if "install" in a))
+        self.assertEqual(before, files())
+
+    def test_decision_fallback_and_unusable_original_studio(self):
+        source = self.base.parent / "NYX-legacy"
+        site = self.old.parents[2] / "unsloth_studio/Lib/site-packages"
+        pins = dict(spec.split("==") for spec in cuda.TORCH)
+        installed_copy(site, cuda.TORCH[0], "cp311-cp311-win_amd64")
+        installed_copy(site, cuda.TORCH[1])
+        (site / "torchvision/__init__.py").unlink()
+        installed_copy(site, "torchaudio==2.11.0+cpu")
+        installed_copy(source / "decision/.venv/Lib/site-packages", cuda.TORCH[0])
+        hits = legacy_cache.collect(self.old, None, pins, source, cuda.VARIANT)
+        self.assertEqual(hits, {"torch": "NYX Decision environment"})
+        messages = "\n".join(str(args[0]) for args, _ in self.log.call_args_list)
+        self.assertIn("missing file (__init__.py)", messages)
+        self.assertIn("torchaudio==2.11.0+cpu", messages)
+        self.assertNotIn(str(site), messages)
+
+    @unittest.skipUnless(shutil.which("uv"), "uv not installed")
+    def test_real_uv_reinstalls_from_legacy_site_without_using_its_interpreter(self):
+        source = self.base.parent / "NYX-legacy"
+        source.mkdir()
+        site = self.old.parents[2] / "unsloth_studio/Lib/site-packages"
+        pins = dict(spec.split("==") for spec in cuda.TORCH[:1])
+        info = fake_wheel(self.base / "input", "torch", pins["torch"], "py3-none-any")
+        legacy_cache.pack(info, self.base, pins)
+        def offline_install(folder, target):
+            wheel, = folder.glob("*.whl")
+            subprocess.run(["uv", "pip", "install", "--no-config", "--offline", "--no-index",
+                            "--no-cache", "--no-deps", "--python", sys.executable,
+                            "--target", str(target), str(wheel)], capture_output=True, check=True)
+        offline_install(self.base, site)
+        target = self.base / "staged"
+        target.mkdir()
+        hits = legacy_cache.collect(self.old, target, pins, source, cuda.VARIANT)
+        self.assertEqual(hits, {"torch": "original Studio environment"})
+        offline_install(target, self.base / "independent")
+        self.assertEqual((self.base / "independent/torch/__init__.py").read_bytes(), b"# sample\n")
 
     def test_preview_and_build_agree_across_caches_after_corruption(self):
         source = self.base.parent / "NYX-legacy"

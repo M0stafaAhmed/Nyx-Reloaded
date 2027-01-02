@@ -126,7 +126,8 @@ class LocalSetup(unittest.TestCase):
     def test_plan_cancel_space_and_overlap_never_copy(self):
         self.populate()
         before = snapshot(self.disk)
-        self.assertEqual(local.prepare(self.new, self.old, {}, preview=True), (None, None))
+        with patch.object(local, "offline_status", return_value="offline"):
+            self.assertEqual(local.prepare(self.new, self.old, {}, preview=True), (None, None))
         with patch("builtins.input", return_value=""), self.assertRaisesRegex(ValueError, "Cancelled"):
             local.prepare(self.new, self.old, {})
         with patch.object(local.shutil, "disk_usage") as usage:
@@ -178,6 +179,42 @@ class LocalSetup(unittest.TestCase):
         self.assertEqual(snapshot(self.disk), before)
         self.assertFalse(self.new.exists())
 
+    def test_unresolved_only_get_a_separate_offline_dry_run(self):
+        fake_wheel(setup_cuda.LEGACY / "audio", "torchaudio", "2.11.0+cu126")
+        before = snapshot(self.disk)
+        calls = []
+        def probe(args, **options):
+            self.assertTrue({"--no-config", "--offline", "--dry-run", "--no-deps", "--only-binary"} <= set(args))
+            self.assertNotIn("UV_CACHE_DIR", options["env"])
+            self.assertNotIn(str(setup_cuda.LEGACY), str(args))
+            self.assertEqual(args[args.index("--python")+1], sys.executable)
+            scratch = Path(args[args.index("--target")+1])
+            self.assertTrue(scratch.is_dir())
+            self.assertFalse(scratch.is_relative_to(self.old))
+            calls.append((args, scratch))
+            if "torch==2.11.0+cu126" in args:
+                return subprocess.CompletedProcess(args, 0, b"", b"Would install 1 package")
+            return subprocess.CompletedProcess(args, 1, b"", b"not found in the cache")
+        with patch.dict(os.environ, NYX_CUDA_BUILD="cu126", UV_CACHE_DIR=str(setup_cuda.LEGACY)), \
+             patch.object(local.shutil, "which", return_value="uv"), patch.object(subprocess, "run", side_effect=probe):
+            local.prepare(self.new, self.old, {}, preview=True)
+        report = "\n".join(str(args[0]) for args, _ in self.log.call_args_list)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(not folder.exists() for _, folder in calls))
+        self.assertIn("torch==2.11.0+cu126 | uv resolved offline", report)
+        self.assertIn("torchvision==0.26.0+cu126 | uv offline miss", report)
+        self.assertIn("torchaudio==2.11.0+cu126 | verified in Studio uv cache", report)
+        self.assertIn("verified for COPY: 1/3", report)
+        self.assertEqual(snapshot(self.disk), before)
+
+    def test_dry_run_missing_metadata_and_failures_are_not_proof(self):
+        with patch.object(local.shutil, "which", return_value="uv"), patch.object(setup_cuda, "run_uv") as run:
+            run.side_effect = [subprocess.CompletedProcess([], 0, b"", b"Would download 1 package"),
+                               subprocess.CompletedProcess([], 2, b"", b"access denied"),
+                               subprocess.TimeoutExpired("uv", 45)]
+            for reason in ("metadata only", "inconclusive", "unavailable"):
+                self.assertIn(reason, local.offline_status("torch==2.11.0+cu126", "cu126"))
+
     def test_tokenizer_maps_are_local_model_files_only(self):
         self.populate()
         old = self.old / "data/studio"
@@ -216,8 +253,10 @@ class LocalSetup(unittest.TestCase):
             return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
         git("init", "-q")
         git("add", "file.txt")
+        # A background task from this fixture's commit could remove its own
+        # maintenance.lock while the test compares every file in the source.
         git("-c", "user.name=NYX", "-c", "user.email=test@example.invalid",
-            "-c", "commit.gpgSign=false", "commit", "-qm", "local")
+            "-c", "commit.gpgSign=false", "-c", "maintenance.auto=false", "commit", "-qm", "local")
         rev = git("rev-parse", "HEAD")
         write(repo / "file.txt", b"unpublished")
         before = snapshot(self.old)
@@ -284,7 +323,8 @@ class LocalSetup(unittest.TestCase):
             return build
 
     def test_modes_preview_first_build_and_protected_rerun(self):
-        build = self.run_setup("--plan", "--search-root", str(self.disk), answers=["1"])
+        with patch.object(local, "offline_status", return_value="offline"):
+            build = self.run_setup("--plan", "--search-root", str(self.disk), answers=["1"])
         build.assert_not_called()
         self.assertFalse((self.new / local.MODEL).exists())
         build = self.run_setup("--mode", "migrate", "--source-root", str(self.old), answers=["COPY"])

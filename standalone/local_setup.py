@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from standalone import discovery, github_restore, github_sync, install, legacy_cache, profile_transfer
@@ -354,6 +355,34 @@ def apply(plan, checkpoint, receipt):
     return dict(root=str(root), checkpoint=checkpoint, portableLlama=True)
 
 
+def offline_status(spec, variant):
+    """Query the regular uv resolver without installing into either environment."""
+    from standalone import setup_cuda
+    uv = shutil.which("uv")
+    if not uv:
+        return "uv offline check unavailable"
+    try:
+        # --target ignores currently installed packages. uv can create the
+        # target directory even in a dry run, so give it a disposable one.
+        with tempfile.TemporaryDirectory(prefix="nyx-uv-plan-") as scratch:
+            result = setup_cuda.run_uv([
+                uv, "pip", "install", "--python", sys.executable, "--target", scratch,
+                "--dry-run", "--offline", "--no-deps", "--only-binary", ":all:",
+                "--index-url", "https://download.pytorch.org/whl/" + variant, spec,
+            ], capture_output=True, timeout=45)
+    except (OSError, subprocess.TimeoutExpired):
+        return "uv offline check unavailable"
+    output = (result.stdout + result.stderr).lower()
+    if result.returncode == 0:
+        if b"would download" in output or b"would build" in output:
+            return "uv has metadata only, download may be needed"
+        return "uv resolved offline, files not independently verified"
+    if any(term in output for term in (b"not found in the cache", b"no solution found",
+                                       b"not available in the cache", b"network connectivity is disabled")):
+        return "uv offline miss, download may be needed"
+    return f"uv offline check inconclusive (exit {result.returncode})"
+
+
 def prepare(root, source, receipt, *, preview=False):
     marker = direct(root / MARKER)
     check_target(root, resuming=marker.exists())
@@ -368,8 +397,9 @@ def prepare(root, source, receipt, *, preview=False):
             print(f"NYX | Checking {variant} files and SHA-256 records for COPY. Large files can take time.", flush=True)
             verified = legacy_cache.collect(setup_cuda.LEGACY, None, pins, source, variant)
             for name, version in pins.items():
-                status = "verified in " + verified[name] if name in verified else "unresolved, uv will try offline first"
-                print(f"NYX | {name}=={version} | {status}")
+                spec = f"{name}=={version}"
+                status = "verified in " + verified[name] if name in verified else offline_status(spec, variant)
+                print(f"NYX | {spec} | {status}", flush=True)
             print(f"NYX | {variant} packages verified for COPY: {len(verified)}/{len(pins)}. GPU test pending.")
         else:
             print(f"NYX | {variant} packages will be checked during setup. Use -Plan for read-only verification.")
@@ -389,7 +419,8 @@ def prepare(root, source, receipt, *, preview=False):
     else:
         print("NYX | No complete checkpoint. Guided chat will be off.")
     print("NYX | Stop the old server and training. Use only your own trusted installation.")
-    print("NYX | COPY also reuses matching local packages. DATA skips packages from the selected folder.")
+    print("NYX | COPY can reuse verified packages from NYX and the original Studio environment.")
+    print("NYX | DATA skips installed environments and the selected folder's package caches.")
     answer = input("Type COPY or DATA to proceed, or press Enter to cancel: ").strip().upper()
     if answer not in ("COPY", "DATA"):
         raise ValueError("Cancelled before copying.")

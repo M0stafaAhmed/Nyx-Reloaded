@@ -31,7 +31,9 @@ Omit `-SearchRoot` to scan fixed local drives. Search starts with files such as 
 
 The preview can download the new source, portable Git, uv and Python. It stops before copying data, installing PyTorch, building the app or starting the server. A subsequent run can reuse the checkout it prepared.
 
-For a known CUDA build, the preview reads and hashes the recorded files for torch, torchvision and torchaudio. It checks the selected NYX environment, NYX profile and home caches, the original Studio cache and the standard Windows uv cache. Reading large DLLs can take time. Each verified package shows its source. An unresolved package can still be found by uv offline during installation. The preview does not run a CUDA kernel. The build checks the files again before installing them.
+For a known CUDA build, the preview reads and hashes the recorded files for torch, torchvision and torchaudio. It checks the selected NYX environment, NYX profile and home caches, the original Studio cache and the standard Windows uv cache. For missing packages it also looks in the selected folder's `decision\.venv` and the original `%USERPROFILE%\.unsloth\studio\unsloth_studio` environment. These extra sources are optional. Setup never launches the old interpreters. Reading large DLLs can take time.
+
+Each verified package shows its source. Rejected candidates include a reason. For each remaining package the preview asks the normal uv resolver for an offline dry run using a temporary target. Offline resolution alone does not count as file verification. A miss means installation may need a download. The preview does not run a CUDA kernel. The build checks the files again before installing them.
 
 Local model folders retain `special_tokens_map.json` and `added_tokens.json` when present. This applies to the Decision base, supported training checkpoints and complete merged runs. It does not change which files a GitHub sync can upload.
 
@@ -43,8 +45,8 @@ Local model folders retain `special_tokens_map.json` and `added_tokens.json` whe
 
 If both `data/nyx` and `data/studio` are present, choose one. The installer never merges their databases. It reads the actual selected folder even if the old settings still point to the new destination. Review the file count, space, profile and initial Decision checkpoint. If the saved checkpoint is unavailable you can select an available merged run.
 
-- Type `COPY` to copy the selected data and try compatible local packages from your own trusted installation. Package records check file integrity but do not authenticate the old installation.
-- Type `DATA` for the same data without reusing Python packages from that folder. Press Enter to cancel.
+- Type `COPY` to copy the selected data and try compatible local packages from your trusted NYX and original Studio installations. Package records check file integrity but do not authenticate the old installation.
+- Type `DATA` to skip installed environments and the selected folder's package caches. The regular uv and Studio caches can still be used. Press Enter to cancel.
 - The copy includes Prometheus.gguf when present, supported base model files, datasets and uploads, supported checkpoint files and all complete merged Decision runs in the selected profile. NYX imports the supported chat and settings fields into a fresh database. Sign in or set up the new local account separately.
 - The old code, login databases, virtual environments, arbitrary executable files, other GGUFs and unsupported training state stay behind. Keep the original for those files. When a merged run needs AI-Thinking and its pinned revision is missing, NYX fetches that revision from the public library.
 - NYX builds an independent environment. Matching archive checksums allow reuse of cached tools. In COPY mode it verifies compatible installed torch, torchvision and torchaudio files and checks local caches before downloading unresolved dependencies. A GPU kernel check must still pass. Allow extra space for the new environment, temporary package files and the interface build.

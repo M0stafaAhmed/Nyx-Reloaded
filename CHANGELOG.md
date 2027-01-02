@@ -1,5 +1,12 @@
 # NYX changelog
 
+## 2027-01-02 — Reuse installed PyTorch when cached copies are missing
+
+### Fixed
+
+- COPY can recover matching packages from the original Studio and Decision environments when the caches are missing or incomplete. Setup keeps both environments intact.
+- The preview explains why a package was rejected and checks each unresolved package with uv offline. The verified count includes only packages that passed file checks.
+
 ## 2027-01-02 — Verify cached CUDA packages before copying
 
 ### Fixed
