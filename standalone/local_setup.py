@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from standalone import discovery, github_restore, github_sync, install, legacy_cache, profile_transfer
-from standalone.transfer import MIB, direct, publish, settings, stamp, transfer
+from standalone.transfer import CopyPolicy, File, MIB, direct, publish, settings, stamp, transfer
 
 LIBRARY = Path("library/AI/AI-Thinking")
 MODELS = Path("models")
@@ -100,7 +100,7 @@ def select(root, mode, source=None, search=None):
     marker = direct(root / MARKER)
     if marker.is_file() and not search:
         prior = json.loads(marker.read_bytes())
-        print("NYX | Resuming the recorded copy. Files and the source snapshot will be rechecked.")
+        print("NYX | Resuming the recorded copy. Checking the saved selection and source metadata.")
         return mode, direct(Path(prior["source"]))
     print("NYX | Looking for local NYX folders. This may take several minutes. No files will be moved.")
     found = discovery.search(root, install.ROOT, search)
@@ -126,7 +126,7 @@ def select(root, mode, source=None, search=None):
     return mode, source
 
 
-def check_target(root, *, resuming=False):
+def check_target(root, *, resuming=False, fast=False):
     check_root(root)
     if (root / ".nyx-restore-v2.tag").exists():
         raise ValueError("Finish the previous GitHub restore or choose an empty destination.")
@@ -134,10 +134,11 @@ def check_target(root, *, resuming=False):
         for name in ("data", "models", "decision", "library", "runtime", MARKER):
             path = direct(root / name)
             if name == "models" and path.is_dir():
-                # Support a model copied manually before first setup. Never replace it.
+                # FAST can repair a truncated pre-existing model after selection.
                 if all(p.is_file() and p.suffix.casefold() == ".gguf" for p in path.iterdir()):
                     for model in install.gguf_files(path):
-                        install.verify_gguf(model)
+                        if not fast:
+                            install.verify_gguf(model)
                     continue
             if path.exists() and (not path.is_dir() or has_data(path)):
                 raise ValueError(f"Existing data preserved at {path}. Choose a fresh destination.")
@@ -168,9 +169,24 @@ class Plan:
             raise ValueError(f"Conflicting destination: {target}")
         self.files[target] = (path, stamp(path))
 
-    def describe(self):
+    def describe(self, copy_policy=None):
         total = sum(info[0] for _, info in self.files.values())
-        needed = sum(info[0] for dest, (_, info) in self.files.items() if not dest.exists())
+        fast = copy_policy and copy_policy.fast
+        writes = []
+        needed = peak = 0
+        for dest, (src, info) in self.files.items():
+            if not dest.exists():
+                writes.append(info[0])
+                needed += info[0]
+            elif fast:
+                before = stamp(dest)
+                if info[0] != before[0] or copy_policy.matches(File(src, dest, info), before):
+                    writes.append(info[0])
+                    # Repairs are staged beside the old file, one at a time.
+                    peak = max(peak, needed + info[0])
+                    needed += max(0, info[0] - before[0])
+        needed = max(peak, needed)
+
         snapshot_size = sum(info[0] for info in self.database.values())
         ancestor = self.root
         while not ancestor.exists():
@@ -192,11 +208,14 @@ class Plan:
         print("NYX | AI-Thinking:", "check local revision first" if self.library else
               ("fetch required revision" if self.runs else "deferred"))
         if self.files:
-            print("NYX | Stream each file with SHA-256 and verify the destination before publishing.")
+            if fast:
+                print(f"NYX | FAST: {len(writes)} files to write. Unchanged sizes are skipped unless marked failed.")
+            else:
+                print("NYX | Stream each file with SHA-256 and verify the destination before publishing.")
             limit = settings().large_bytes
-            large = sum(info[0] >= limit and not dest.exists() for dest, (_, info) in self.files.items())
+            large = sum(size >= limit for size in writes)
             if large > 1:
-                print(f"NYX | {large} new files at least {limit//MIB} MiB. "
+                print(f"NYX | {large} files to write at least {limit//MIB} MiB. "
                       f"Try a volume flush and ReTrim in {large - 1} gaps on the destination SSD.")
         print("NYX | No old application, login database, runtime executables or virtual environments copied.")
         if self.skipped:
@@ -277,8 +296,8 @@ def inspect(source, root, profile=None, saved_models=None, *, verify_models=True
     for model in model_selection(source, saved_models, plan=plan):
         install.verify_gguf(model)
         staged = direct(root / MODELS / model.name)
-        if staged.exists() and (staged.stat().st_size != model.stat().st_size
-                                or (verify_models and install.sha(staged) != install.sha(model))):
+        if verify_models and staged.exists() and (staged.stat().st_size != model.stat().st_size
+                                                  or install.sha(staged) != install.sha(model)):
             raise ValueError(f"Conflicting model at {staged}. Both files preserved.")
         plan.add(model, MODELS / model.name)
     for folder, dest in (("decision/models", "decision/models"),
@@ -385,7 +404,7 @@ def restore_library(plan):
         github_restore.ensure_library(plan.root, public=True)
 
 
-def additional_models(plan, policy):
+def additional_models(plan, policy, *, fast=False):
     """Keep later arrivals separate from the original, verified source snapshot."""
     if not isinstance(policy, dict) or type(policy.get("all", False)) is not bool:
         raise ValueError("Invalid model selection. Existing copy preserved.")
@@ -402,7 +421,7 @@ def additional_models(plan, policy):
             continue
         try:
             target = direct(plan.root / MODELS / model.name)
-            if target.exists() and model.name not in added:
+            if not fast and target.exists() and model.name not in added:
                 print(f"NYX | Keeping the existing destination model: {target.name}")
                 continue
             install.verify_gguf(model)
@@ -427,22 +446,23 @@ def additional_models(plan, policy):
     return {p: info for p, info in pending.items() if p.name in added}
 
 
-def copy_additions(plan, additions, previous_large):
+def copy_additions(plan, additions, previous_large, copy_policy):
     for model, info in additions.items():
         try:
             target = direct(plan.root / MODELS / model.name)
             if not target.exists() and info[0] > shutil.disk_usage(plan.root).free:
                 raise ValueError("Not enough free space.")
             previous_large = transfer(plan.source, plan.root, {target: (model, info)},
-                                      previous_large=previous_large)
+                                      previous_large=previous_large, policy=copy_policy)
         except (ValueError, OSError) as exc:
             print(f"NYX | Optional model {model.name} was not copied. Existing files preserved. {exc}")
 
 
-def apply(plan, checkpoint, receipt, *, options=None):
+def apply(plan, checkpoint, receipt, *, options=None, copy_policy=None):
+    copy_policy = copy_policy or CopyPolicy()
     root = plan.root
     marker = direct(root / MARKER)
-    check_target(root, resuming=marker.exists())
+    check_target(root, resuming=marker.exists(), fast=copy_policy.fast)
     record = dict(source=str(plan.source), profile=str(plan.profile), snapshot=fingerprint(plan),
                   checkpoint=checkpoint, models=[p.name for p in plan.files if p.parent == root / MODELS])
     root.mkdir(parents=True, exist_ok=True)
@@ -456,8 +476,8 @@ def apply(plan, checkpoint, receipt, *, options=None):
         # Early markers included the model files in the snapshot only.
         previous.setdefault("models", record["models"])
         if previous != record:
-            raise ValueError("Different source, selection or changed snapshot. Keep this copy and use an empty destination.")
-        additions = additional_models(plan, policy)
+            raise ValueError("Different source, selection or changed snapshot. Existing files preserved. Use an empty destination.")
+        additions = additional_models(plan, policy, fast=copy_policy.fast)
         updated = dict(record, modelPolicy=policy)
         if options:
             updated["options"] = options
@@ -484,8 +504,8 @@ def apply(plan, checkpoint, receipt, *, options=None):
                 publish(snapshot, root / profile_transfer.KEY, stamp(snapshot))
                 receipt["profile"] = checksum
     restore_library(plan)
-    previous_large = transfer(plan.source, root, plan.files)
-    copy_additions(plan, additions, previous_large)
+    previous_large = transfer(plan.source, root, plan.files, policy=copy_policy)
+    copy_additions(plan, additions, previous_large, copy_policy)
     if plan.database and profile_transfer.state(plan.source / plan.profile) != plan.database:
         raise ValueError("The original profile changed. Keep both copies and review before starting.")
     for run in plan.runs:
@@ -553,15 +573,16 @@ def ready_environment():
                                              gpu / ".nyx-setup", gpu / ".nyx-ready"))
 
 
-def prepare(root, source, receipt, *, preview=False, guided=False, options=None):
+def prepare(root, source, receipt, *, preview=False, guided=False, options=None, copy_policy=None):
+    copy_policy = copy_policy or CopyPolicy()
     marker = direct(root / MARKER)
-    check_target(root, resuming=marker.exists())
+    check_target(root, resuming=marker.exists(), fast=copy_policy.fast)
     prior = json.loads(marker.read_bytes()) if marker.exists() else None
-    # On retry transfer() verifies both hashes before reusing a file. A preview
-    # never calls transfer(), so it still checks existing models here.
+    # Only a preview needs to compare existing models here. On a real run
+    # transfer() owns conflict checks, including failure recording and repair.
     plan = inspect(source, root, Path(prior["profile"]) if prior else None,
-                   prior.get("models") if prior else None, verify_models=preview or not prior)
-    plan.describe()
+                   prior.get("models") if prior else None, verify_models=preview)
+    plan.describe(copy_policy)
     variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
     print("NYX | Missing dependencies and the required AI-Thinking revision may need internet.")
     saved = prior.get("options", {}) if prior else {}
@@ -571,7 +592,7 @@ def prepare(root, source, receipt, *, preview=False, guided=False, options=None)
     if answer is not None and answer not in ("COPY", "DATA"):
         raise ValueError("Unknown saved package choice. Existing copy preserved.")
     ready = bool(prior and not preview and ready_environment())
-    review = preview or (guided and not ready and not answer)
+    review = preview or (guided and not ready and not answer and not copy_policy.fast)
     if review:
         if variant in {"cu126", "cu128"}:
             verified_minor = package_plan(source, variant, preview=True)
@@ -610,8 +631,10 @@ def prepare(root, source, receipt, *, preview=False, guided=False, options=None)
     if seed:
         receipt["reuse_minor"] = verified_minor if review else package_plan(source, variant, preview=False)
     selection = saved or dict(options or {}, packages=answer)
-    if prior:
+    if copy_policy.fast:
+        print("NYX | FAST enabled for this run. Local data copies will not be hashed.", flush=True)
+    elif prior:
         print("NYX | Verifying existing files with SHA-256. Only missing files will be copied.", flush=True)
     else:
         print("NYX | Copying and verifying your selection. The original folder stays in place.", flush=True)
-    return apply(plan, checkpoint, receipt, options=selection), seed
+    return apply(plan, checkpoint, receipt, options=selection, copy_policy=copy_policy), seed

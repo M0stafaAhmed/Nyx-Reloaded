@@ -74,6 +74,21 @@ class Setup(unittest.TestCase):
             install.import_gguf(bad, out)
         self.assertFalse((out / bad.name).exists())
 
+    def test_manual_fast_repairs_only_incomplete_checkpoint_files(self):
+        from standalone import transfer
+        outputs = self.root / "outputs"
+        outputs.mkdir()
+        target = outputs / install.import_decision(self.run_dir, outputs)
+        kept = target / "joint_head.safetensors"
+        before = transfer.stamp(kept)
+        (target / "config.json").unlink()
+        (target / "model.safetensors").write_bytes(b"short")
+        with patch.object(install, "sha", side_effect=AssertionError("file hash")):
+            install.import_decision(self.run_dir, outputs, copy_policy=transfer.CopyPolicy(fast=True))
+        self.assertEqual(transfer.stamp(kept), before)
+        for name in install.CLEF:
+            self.assertEqual((target / name).read_bytes(), (self.run_dir / name).read_bytes())
+
     def test_local_pack_roundtrip(self):
         source = self.root / "private"
         source.mkdir()

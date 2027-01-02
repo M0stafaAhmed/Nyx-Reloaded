@@ -23,9 +23,11 @@ Setup prepares a private copy of the tools and downloads the source from `main`.
 | **3 · GitHub** | Restore the published backup including its chats and settings. You will be asked to confirm. GGUF files are separate. |
 | **4 · Advanced** | Choose a transfer folder or individual files. |
 
-If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all (including new files found on resume) or `S` to skip. Copying leaves the old files in place. A separate preview command is optional. Both COPY and DATA choose the [Windows file copy settings](standalone/INSTALL.md#verified-local-copies) automatically and verify the copied files.
+If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all (including new files found on resume) or `S` to skip. Copying leaves the old files in place. A separate preview command is optional. Both COPY and DATA choose the [Windows file copy settings](standalone/INSTALL.md#verified-local-copies) automatically.
 
-**Interrupted setup?** Close the old server and rerun the same PowerShell block above. The installer checks for the latest `main`, updates an unfinished checkout and resumes the confirmed selection. Keep the original folder available. Verifying large files can take time even when no files need copying. If you chose a custom destination, use the same `-DataRoot` again.
+**Local copy verification** · Press Enter for the default SHA-256 checks. Type `FAST` to skip hashing local data for this run. It copies missing files and replaces selected files with a different size or a recorded verification failure. **Use FAST at your own risk.** A file of the same size can contain different or corrupted data. Keep a backup.
+
+**Interrupted setup?** Close the old server and rerun the same PowerShell block above. The installer checks for the latest `main`, updates an unfinished checkout and resumes the confirmed selection. Keep the original folder available. You can choose `FAST` again when resuming a copy. If you chose a custom destination, use the same `-DataRoot` again.
 
 **Where do my models go?** Put your `.gguf` files directly in the models folder printed by setup, usually `D:\NYX\models` or `$env:USERPROFILE\NYX\models`. Keep their filenames. Open the local address shown, usually `http://127.0.0.1:8899`, and select your model in NYX.
 

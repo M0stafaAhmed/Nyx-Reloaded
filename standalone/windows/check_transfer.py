@@ -47,6 +47,21 @@ def main():
             transfer.transfer(source, target, selection)
             assert before == {p: transfer.stamp(p) for p in selection}
             gap.assert_called_once()
+            # Resume with a completed large model, a partial file and a missing file.
+            (target / weights.name).write_bytes(b"partial")
+            (target / records.name).unlink()
+            policy = transfer.CopyPolicy(fast=True, journal=root / "failures.json")
+            with patch.object(install, "sha", side_effect=AssertionError("unexpected hash")), \
+                 patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected digest")), \
+                 patch.object(transfer, "stream_copy", wraps=transfer.stream_copy) as copied:
+                transfer.transfer(source, target, selection, policy=policy)
+                transfer.transfer(source, target, selection, policy=policy)
+            assert [c.args[0] for c in copied.call_args_list] == [records, weights]
+            assert transfer.stamp(target / model.name) == before[target / model.name]
+            assert (target / records.name).read_bytes() == records.read_bytes()
+            assert (target / weights.name).read_bytes() == weights.read_bytes()
+            gap.assert_called_once()
+            print("PASS FAST skipped the completed 512 MiB model and repaired only missing or incomplete files.")
         assert excluded.read_text() == "must stay here"
         print("PASS streaming copy, verified resume, selection and alternate stream exclusion.")
 

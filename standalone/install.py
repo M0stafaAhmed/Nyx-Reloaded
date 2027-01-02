@@ -93,22 +93,23 @@ def check_decision(path):
             json.loads(file.read_bytes())
 
 
-def import_decision(source, outputs, *, previous_large=None):
+def import_decision(source, outputs, *, previous_large=None, copy_policy=None):
+    from standalone.transfer import stamp, transfer
     direct(source)
     if not source.name or source.name.startswith((".", "-")):
         raise ValueError("Select a named, merged checkpoint folder")
     check_decision(source)
     target = direct(outputs / source.name)
     if target.exists():
-        for name in CLEF:
-            if not (target / name).is_file():
-                raise ValueError(f"Incomplete existing folder preserved: {target}")
-            copy_verified(source / name, target / name)
+        if not target.is_dir() or (not (copy_policy and copy_policy.fast)
+                                   and not all((target / name).is_file() for name in CLEF)):
+            raise ValueError(f"Incomplete existing folder preserved: {target}")
+        selected = {target / name: (source / name, stamp(source / name)) for name in CLEF}
+        transfer(source, target, selected, previous_large=previous_large, policy=copy_policy)
         return target.name
     with tempfile.TemporaryDirectory(dir=outputs) as tmp:
         staged = Path(tmp) / "run"
         staged.mkdir()
-        from standalone.transfer import stamp, transfer
         selected = {}
         for file in source.iterdir():
             if file.suffix.lower() in {".json", ".safetensors", ".model", ".txt", ".vocab"} and file.is_file():
@@ -116,7 +117,7 @@ def import_decision(source, outputs, *, previous_large=None):
                 if not info[0]:
                     raise ValueError(f"Missing or empty file: {file}")
                 selected[staged / file.name] = (file, info)
-        transfer(source, staged, selected, previous_large=previous_large)
+        transfer(source, staged, selected, previous_large=previous_large, policy=copy_policy)
         check_decision(staged)
         staged.rename(target)
     return target.name
@@ -165,16 +166,16 @@ def create_layout(root):
     return library, models, outputs
 
 
-def copy_models(source, files, models):
+def copy_models(source, files, models, *, copy_policy=None):
     from standalone.transfer import stamp, transfer
     selected = {}
     for item in files:
         verify_gguf(item)
         selected[models / item.name] = (item, stamp(item))
-    return transfer(source, models, selected)
+    return transfer(source, models, selected, policy=copy_policy)
 
 
-def setup_data(root, previous, *, confirmed=False):
+def setup_data(root, previous, *, confirmed=False, copy_policy=None):
     library, models, outputs = create_layout(root)
     pack = previous_large = None
     if not confirmed and not previous.get("checkpoint"):
@@ -184,7 +185,7 @@ def setup_data(root, previous, *, confirmed=False):
                 raise ValueError("Invalid private transfer folder")
             if not library.exists():
                 import_library(direct(pack / "AI-Thinking"), library)
-            previous_large = copy_models(pack, gguf_files(pack), models)
+            previous_large = copy_models(pack, gguf_files(pack), models, copy_policy=copy_policy)
     if library.exists():
         library_at(library)
     elif not confirmed:
@@ -199,7 +200,7 @@ def setup_data(root, previous, *, confirmed=False):
         if not confirmed and not previous.get("backup_tag"):
             source = folder("Optional .gguf file to copy now [Enter to add later]: ")
             if source:
-                previous_large = copy_models(source.parent, [source], models)
+                previous_large = copy_models(source.parent, [source], models, copy_policy=copy_policy)
     checkpoint = previous.get("checkpoint")
     if checkpoint:
         if Path(checkpoint).name != checkpoint or checkpoint.startswith(".") or not library.exists():
@@ -212,7 +213,7 @@ def setup_data(root, previous, *, confirmed=False):
         else:
             source = folder("Merged Decision checkpoint directory [Enter for setup without guidance]: ")
         if source:
-            checkpoint = import_decision(source, outputs, previous_large=previous_large)
+            checkpoint = import_decision(source, outputs, previous_large=previous_large, copy_policy=copy_policy)
     if not confirmed and not (library.exists() and checkpoint):
         if input("Guided chat is not configured. Install in setup mode? [y/N] ").strip().lower() not in {"y","yes"}:
             raise ValueError("Stopped. Rerun with the private library and merged checkpoint.")
@@ -268,6 +269,22 @@ def save_json(path, data):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf8") as tmp:
         json.dump(data, tmp, indent=2)
     Path(tmp.name).replace(path)
+
+
+def choose_fast_copy():
+    print("NYX | Local file copies: SHA-256 verification is on by default.")
+    print("NYX | FAST skips SHA-256. It copies missing files and replaces size mismatches or known failures.")
+    print("NYX | WARNING: Equal-size files may be corrupt or different. FAST skips them unless marked failed.")
+    print("NYX | Use FAST at your own risk. Keep your original files and backups.")
+    while True:
+        answer = input("Press Enter to verify, type FAST to skip verification this run, or Q to cancel: ").strip().upper()
+        if not answer:
+            return False
+        if answer == "FAST":
+            return True
+        if answer == "Q":
+            raise ValueError("Cancelled before copying.")
+        print("NYX | Enter, FAST or Q only.")
 
 
 def configure(args, mode, previous):
@@ -342,9 +359,13 @@ def configure(args, mode, previous):
     receipt = {}
     seed = None
     choices = dict(root=str(root), mode=mode, port=port, llamaBackend=backend)
+    copy_policy = None
+    if not args.plan and (mode == "migrate" or (mode == "manual" and not pending)):
+        from standalone.transfer import CopyPolicy
+        copy_policy = CopyPolicy(fast=choose_fast_copy(), journal=ROOT / ".nyx-tools/copy-failures.json")
     if mode == "migrate":
         settings, seed = local_setup.prepare(root, source, receipt, preview=args.plan, guided=guided,
-                                             options=dict(port=port, llamaBackend=backend))
+                                             options=dict(port=port, llamaBackend=backend), copy_policy=copy_policy)
         if args.plan:
             print("NYX | Preview complete. No data copied and no application built.")
             return
@@ -371,7 +392,7 @@ def configure(args, mode, previous):
         previous = dict(previous, checkpoint=checkpoint, backup_tag=receipt["tag"])
         settings = setup_data(root, previous)
     else:
-        settings = setup_data(root, previous or pending, confirmed=bool(pending))
+        settings = setup_data(root, previous or pending, confirmed=bool(pending), copy_policy=copy_policy)
     if not previous and mode in ("fresh", "manual"):
         save_json(progress, dict(choices, checkpoint=settings.get("checkpoint")))
     if backend != "Default":

@@ -31,9 +31,78 @@ class Transfer(unittest.TestCase):
         source.write_bytes(data)
         return transfer.File(source, self.target / (dest or name), transfer.stamp(source))
 
-    def copy(self, *items):
+    def copy(self, *items, policy=None):
         files = {i.target: (i.source, i.expected) for i in items}
-        transfer.transfer(self.source, self.target, files)
+        transfer.transfer(self.source, self.target, files, policy=policy)
+
+    def test_fast_skips_existing_content_and_hashes_and_counts_only_real_writes(self):
+        existing = self.item("keep.gguf", b"x" * 30)
+        existing.target.write_bytes(b"x" * 30)
+        unknown = self.item("unknown.bin", b"a" * 30)
+        unknown.target.write_bytes(b"b" * 30)
+        repair = self.item("repair.gguf", b"y" * 30)
+        repair.target.write_bytes(b"old")
+        missing = self.item("new.bin", b"z" * 30)
+        unchanged = {p: transfer.stamp(p) for p in (existing.target, unknown.target)}
+        never_open = {existing.source, existing.target, unknown.source, unknown.target}
+        original = Path.open
+
+        def watch(path, *args, **kwargs):
+            self.assertNotIn(path, never_open)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", watch), \
+             patch.object(hashlib, "sha256", side_effect=AssertionError("source hash")), \
+             patch.object(install, "sha", side_effect=AssertionError("destination hash")):
+            self.copy(existing, repair, unknown, missing, policy=transfer.CopyPolicy(fast=True))
+        self.assertEqual(unchanged, {p: transfer.stamp(p) for p in unchanged})
+        self.assertEqual(unknown.target.read_bytes(), b"b" * 30)
+        self.assertEqual(repair.target.read_bytes(), repair.source.read_bytes())
+        self.assertEqual(missing.target.read_bytes(), missing.source.read_bytes())
+        self.maintenance.assert_called_once_with(repair.target)
+        self.assertNotIn("verified files", str(self.log.call_args_list))
+
+    def test_interrupted_short_or_racing_repair_preserves_destination(self):
+        item = self.item("repair.bin", b"correct content")
+        policy = transfer.CopyPolicy(fast=True)
+        for action in ("interrupted", "short", "replaced"):
+            item.target.write_bytes(b"original")
+
+            def fault(src, staged, *, verify):
+                self.assertFalse(verify)
+                staged.write_bytes(b"part" if action == "short" else src.read_bytes())
+                if action == "replaced":
+                    item.target.write_bytes(b"concurrent writer")
+                if action == "interrupted":
+                    raise InterruptedError("stopped")
+
+            with self.subTest(action=action), patch.object(transfer, "stream_copy", side_effect=fault), \
+                 self.assertRaises((ValueError, InterruptedError)):
+                self.copy(item, policy=policy)
+            expected = b"concurrent writer" if action == "replaced" else b"original"
+            self.assertEqual(item.target.read_bytes(), expected)
+            self.assertEqual(list(self.target.iterdir()), [item.target])
+
+    def test_failed_record_does_not_authorize_replacing_another_file(self):
+        item = self.item("failed.bin", b"aaa")
+        item.target.write_bytes(b"bbb")
+        journal = self.base / "failures.json"
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            self.copy(item, policy=transfer.CopyPolicy(journal=journal))
+        replacement = self.base / "other"
+        replacement.write_bytes(b"ccc")
+        replacement.replace(item.target)
+        self.copy(item, policy=transfer.CopyPolicy(fast=True, journal=journal))
+        self.assertEqual(item.target.read_bytes(), b"ccc")
+
+    def test_fast_never_overwrites_an_unexpected_arrival(self):
+        item = self.item("brand new.bin", b"source")
+        def arrive(src, staged, *, verify):
+            staged.write_bytes(src.read_bytes())
+            item.target.write_bytes(b"concurrent")
+        with patch.object(transfer, "stream_copy", side_effect=arrive), self.assertRaises(FileExistsError):
+            self.copy(item, policy=transfer.CopyPolicy(fast=True))
+        self.assertEqual(item.target.read_bytes(), b"concurrent")
 
     def test_one_pass_and_independent_staged_hash(self):
         payload = bytes(range(256)) * 3 + b"tail"

@@ -337,7 +337,7 @@ class LocalSetup(unittest.TestCase):
         preview.assert_not_called()
         self.assertFalse((self.checkout / ".nyx" / ("venv-" + setup_cuda.VARIANT)).exists())
         self.assertIn("Selected CUDA Python: 3.13", str(self.log.call_args_list))
-        build = self.run_setup("--source-root", str(self.old), answers=["COPY"])
+        build = self.run_setup("--source-root", str(self.old), answers=["", "COPY"])
         build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=13)
         self.assertEqual(snapshot(self.old), source_before)
         with patch.object(local, "package_plan", side_effect=AssertionError("DATA inspected installed packages")), \
@@ -352,7 +352,7 @@ class LocalSetup(unittest.TestCase):
             build = self.run_setup("--plan", "--search-root", str(self.disk), answers=["1"])
         build.assert_not_called()
         self.assertFalse((self.new / SAMPLE_MODEL).exists())
-        build = self.run_setup("--mode", "migrate", "--source-root", str(self.old), answers=["COPY"])
+        build = self.run_setup("--mode", "migrate", "--source-root", str(self.old), answers=["", "COPY"])
         build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=None)
         self.assertFalse((self.new / local.MARKER).exists())
         self.assertTrue((self.new / SAMPLE_MODEL).is_file())
@@ -397,7 +397,7 @@ class LocalSetup(unittest.TestCase):
              patch.object(transfer, "stream_copy", side_effect=AssertionError("copied twice")), \
              patch.object(discovery, "search", side_effect=AssertionError("disk scan")), \
              patch.object(install, "sha", wraps=install.sha) as sha:
-            cfg, build = self.wizard()
+            cfg, build = self.wizard("")
         build.assert_called_once_with(installer=True, seed=None, reuse_minor=None)
         self.assertEqual([c.args[0] for c in sha.call_args_list], [self.prometheus, self.new / SAMPLE_MODEL])
         self.assertEqual(snapshot(self.new / "models"), before)
@@ -413,11 +413,11 @@ class LocalSetup(unittest.TestCase):
             return original(src, dst)
         with patch.object(local, "package_plan", return_value=None), \
              patch.object(transfer, "stream_copy", side_effect=interrupt), self.assertRaises(InterruptedError):
-            self.wizard("v", "p", "9080", "1", "a", "DATA")
+            self.wizard("v", "p", "9080", "1", "", "a", "DATA")
         self.assertTrue((self.new / SAMPLE_MODEL).exists())
         with patch.object(local, "package_plan", side_effect=AssertionError("DATA package scan")), \
              patch.object(transfer, "stream_copy", wraps=original) as copied:
-            cfg, build = self.wizard()
+            cfg, build = self.wizard("")
         self.assertEqual([c.args[0] for c in copied.call_args_list], [other])
         self.assertEqual((cfg["port"], cfg["llamaBackend"]), (9080, "Vulkan"))
         build.assert_called_once_with(installer=True, seed=None, reuse_minor=None)
@@ -425,30 +425,30 @@ class LocalSetup(unittest.TestCase):
     def test_all_rescans_and_copies_only_new_models_even_if_they_sort_first(self):
         write(self.old / "models/Second.gguf", b"GGUF-two")
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
-            self.wizard("1", "a", "DATA", interrupt=True)
+            self.wizard("1", "", "a", "DATA", interrupt=True)
         before = snapshot(self.new / "models")
         first = write(self.old / "models/00 new [1].GGUF", b"GGUF-later")
         last = write(self.old / "models/zzz.gguf", b"GGUF-last")
         with patch.object(transfer, "stream_copy", wraps=transfer.stream_copy) as copied, \
              self.assertRaises(InterruptedError):
-            self.wizard(interrupt=True)
+            self.wizard("", interrupt=True)
         self.assertEqual([c.args[0] for c in copied.call_args_list], [first, last])
         for name, state in before.items():
             self.assertEqual(snapshot(self.new / "models")[name], state)
         with patch.object(transfer, "stream_copy", side_effect=AssertionError("duplicate")):
-            self.wizard()
+            self.wizard("")
         self.assertFalse((self.new / local.MARKER).exists())
         self.assertEqual(snapshot(self.old / "models").keys(), snapshot(self.new / "models").keys())
 
     def test_resume_offers_only_unseen_models_and_remembers_skips(self):
         skipped = write(self.old / "models/Skip Me.gguf", b"GGUF-skip")
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
-            self.wizard("1", "1", "DATA", interrupt=True)
+            self.wizard("1", "", "1", "DATA", interrupt=True)
         extra = write(self.old / "models/Z New.gguf", b"GGUF-extra")
         declined = write(self.old / "models/Another.gguf", b"GGUF-declined")
         with self.assertRaises(InterruptedError):
-            self.wizard("2", interrupt=True)
-        self.wizard()
+            self.wizard("", "2", interrupt=True)
+        self.wizard("")
         self.assertEqual((self.new / "models" / extra.name).read_bytes(), extra.read_bytes())
         for file in (skipped, declined):
             self.assertFalse((self.new / "models" / file.name).exists())
@@ -457,15 +457,15 @@ class LocalSetup(unittest.TestCase):
         local.apply(local.inspect(self.old, self.new), None, {})
         extra = write(self.old / "models/New.gguf", b"GGUF-extra")
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
-            self.wizard("DATA", "", interrupt=True)
-        self.wizard()
+            self.wizard("", "DATA", "", interrupt=True)
+        self.wizard("")
         self.assertFalse((self.new / "models" / extra.name).exists())
         self.assertEqual((self.new / SAMPLE_MODEL).read_bytes(), self.prometheus.read_bytes())
 
     def test_bad_or_busy_additions_never_overwrite_models_or_block_the_build(self):
         write(self.old / "models/Other.gguf", b"GGUF-two")
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
-            self.wizard("1", "a", "DATA", interrupt=True)
+            self.wizard("1", "", "a", "DATA", interrupt=True)
         existing = write(self.new / "models/Added here.gguf", b"GGUF-already here")
         write(self.old / "models/Added here.gguf", b"GGUF-another file")
         write(self.old / "models/Downloading.gguf", b"")
@@ -477,7 +477,7 @@ class LocalSetup(unittest.TestCase):
                 raise OSError("locked file")
             return copy(source, target)
         with patch.object(transfer, "stream_copy", side_effect=fail_one):
-            cfg, build = self.wizard()
+            cfg, build = self.wizard("")
         build.assert_called_once()
         self.assertEqual(cfg["root"], str(self.new))
         self.assertEqual(existing.read_bytes(), b"GGUF-already here")
@@ -487,31 +487,84 @@ class LocalSetup(unittest.TestCase):
 
     def test_new_arrival_cannot_replace_a_changed_original_snapshot(self):
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
-            self.wizard("1", "DATA", interrupt=True)
+            self.wizard("1", "", "DATA", interrupt=True)
         marker = (self.new / local.MARKER).read_bytes()
         write(self.old / "models/Added.gguf", b"GGUF-new")
         write(self.prometheus, b"GGUF-changed")
         with self.assertRaisesRegex(ValueError, "preserved"):
-            self.wizard()
+            self.wizard("")
         self.assertEqual((self.new / local.MARKER).read_bytes(), marker)
         self.assertFalse((self.new / "models/Added.gguf").exists())
 
     def test_resume_rejects_same_size_corruption_before_build(self):
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
-            self.wizard("1", "DATA", interrupt=True)
+            self.wizard("1", "", "DATA", interrupt=True)
         modified = write(self.new / SAMPLE_MODEL, b"GGUF-broken")
         self.assertEqual(modified.stat().st_size, self.prometheus.stat().st_size)
         with self.assertRaisesRegex(ValueError, "Different destination preserved"):
-            self.wizard()
+            self.wizard("")
         self.assertTrue((self.new / local.MARKER).exists())
         self.assertEqual(modified.read_bytes(), b"GGUF-broken")
         self.assertEqual(self.prometheus.read_bytes(), b"GGUF-sample")
 
+    def test_fast_repair_after_verified_failure_and_then_skip(self):
+        write(self.old / "models/Second.gguf", b"GGUF-second")
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("1", "", "a", "DATA", interrupt=True)
+        passed = self.new / "models/Second.gguf"
+        before = transfer.stamp(passed)
+        failed = write(self.new / SAMPLE_MODEL, b"GGUF-broken")
+        with self.assertRaisesRegex(ValueError, "Different destination preserved"):
+            self.wizard("")
+        with patch.object(install, "sha", side_effect=AssertionError("file hash")), \
+             patch.object(transfer, "stream_copy", wraps=transfer.stream_copy) as copy:
+            with self.assertRaises(InterruptedError):
+                self.wizard("FAST", interrupt=True)
+            self.wizard("fast")
+        self.assertEqual([c.args[0] for c in copy.call_args_list], [self.prometheus])
+        self.assertEqual(transfer.stamp(passed), before)
+        self.assertEqual(failed.read_bytes(), self.prometheus.read_bytes())
+        self.assertEqual(json.loads((self.checkout / ".nyx-tools/copy-failures.json").read_bytes()), {})
+        self.assertIn("own risk", str(self.log.call_args_list))
+
+    def test_fast_legacy_resume_skips_known_sizes_repairs_truncated_and_keeps_additions(self):
+        second = write(self.old / "models/Second.gguf", b"GGUF-second")
+        with patch("builtins.input", return_value="a"):
+            local.apply(local.inspect(self.old, self.new), None, {})
+        same = self.new / SAMPLE_MODEL
+        before = transfer.stamp(same)
+        damaged = write(self.new / "models/Second.gguf", b"GG")
+        extra = write(self.old / "models/New.gguf", b"GGUF-new")
+        with patch.object(local, "package_plan", side_effect=AssertionError("DATA package scan")), \
+             patch.object(install, "sha", side_effect=AssertionError("file hash")), \
+             patch.object(transfer, "stream_copy", wraps=transfer.stream_copy) as copy:
+            self.wizard("FAST", "DATA", "a")
+        self.assertEqual([c.args[0] for c in copy.call_args_list], [second, extra])
+        self.assertEqual(transfer.stamp(same), before)
+        self.assertEqual(damaged.read_bytes(), second.read_bytes())
+        self.assertTrue((self.new / "models/New.gguf").is_file())
+
+    def test_fast_does_not_persist_or_skip_default_verification(self):
+        with self.assertRaises(InterruptedError):
+            self.wizard("1", "FAST", "DATA", interrupt=True)
+        modified = write(self.new / SAMPLE_MODEL, b"GGUF-broken")
+        with self.assertRaisesRegex(ValueError, "Different destination preserved"):
+            self.wizard("")
+        self.assertEqual(modified.read_bytes(), b"GGUF-broken")
+        self.assertNotIn("fast", json.loads((self.new / local.MARKER).read_bytes())["options"])
+
+    def test_only_exact_opt_in_skips_hashes(self):
+        with patch("builtins.input", side_effect=["yes", "f", ""]):
+            self.assertFalse(install.choose_fast_copy())
+        with self.assertRaisesRegex(ValueError, "Cancelled"):
+            self.wizard("1", "q")
+        self.assertFalse((self.new / local.MARKER).exists())
+
     def test_resume_copy_rechecks_local_packages_if_gpu_not_ready(self):
         with patch.object(local, "package_plan", return_value=13) as verify:
             with self.assertRaises(InterruptedError):
-                self.wizard("1", "COPY", interrupt=True)
-            cfg, build = self.wizard()
+                self.wizard("1", "", "COPY", interrupt=True)
+            cfg, build = self.wizard("")
         self.assertEqual(verify.call_count, 2)
         self.assertEqual(cfg["llamaBackend"], "CUDA")
         build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=13)
@@ -519,11 +572,11 @@ class LocalSetup(unittest.TestCase):
     def test_legacy_copy_still_needs_consent_before_package_import(self):
         local.apply(local.inspect(self.old, self.new), None, {})
         with patch.object(local, "package_plan", return_value=None), self.assertRaisesRegex(ValueError, "Cancelled"):
-            self.wizard("")
+            self.wizard("", "")
         self.assertTrue((self.new / local.MARKER).exists())
 
     def test_resume_fresh_or_confirmed_manual_after_interrupted_build(self):
-        for options in (("v", "p", "9081", "2"), ("v", "p", "9081", "4", "", "", "", "y")):
+        for options in (("v", "p", "9081", "2"), ("v", "p", "9081", "4", "", "", "", "", "y")):
             with self.subTest(options=options):
                 self.new = self.disk / ("setup-" + options[3])
                 self.checkout = self.new / "source/NYX-Windows"
@@ -578,7 +631,7 @@ class LocalSetup(unittest.TestCase):
             fake_wheel(setup_cuda.LEGACY / name, name, version, "cp313-cp313-win_amd64")
         before = snapshot(self.old)
         with patch.object(local, "package_plan", wraps=local.package_plan) as verify:
-            cfg, build = self.wizard("1", "COPY")
+            cfg, build = self.wizard("1", "", "COPY")
         verify.assert_called_once_with(self.old, setup_cuda.VARIANT, preview=True)
         build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=13)
         self.assertEqual((cfg["root"], cfg["port"], cfg["llamaBackend"]), (str(self.new), 8899, "CUDA"))
@@ -627,7 +680,7 @@ class LocalSetup(unittest.TestCase):
 
     def test_no_args_cancellation_after_package_review_writes_no_data(self):
         with patch.object(local, "offline_status", return_value="offline"), self.assertRaisesRegex(ValueError, "Cancelled"):
-            self.wizard("1", "")
+            self.wizard("1", "", "")
         self.assertFalse((self.new / "models").exists())
         self.assertFalse((self.new / local.MARKER).exists())
         self.assertIn("packages verified for COPY", str(self.log.call_args_list))

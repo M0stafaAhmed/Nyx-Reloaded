@@ -1,5 +1,11 @@
 # NYX changelog
 
+## 2027-01-02 — Optional fast local transfers
+
+### Added
+
+- Enter `FAST` during setup or recovery to skip SHA-256 for local data transfers for one run. Missing files are copied and size mismatches or recorded failures are repaired. Other equal-size files are skipped, which can miss damage. Press Enter to keep full verification.
+
 ## 2027-01-02 — Resume interrupted Windows setup
 
 ### Fixed
