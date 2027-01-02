@@ -54,6 +54,23 @@ jobs:
         run: .\standalone\windows\test-llama-cuda.ps1
       - name: Test file discovery, safe copying, profiles and package reuse
         run: python -B -m unittest -v standalone.test_transfer standalone.test_install standalone.test_local_setup standalone.test_github_sync standalone.test_legacy_cache standalone.test_profile_transfer standalone.test_runtime_python standalone.test_cuda
+      - name: Verify test isolation while the installer holds its setup lock
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess
+          import sys
+          sys.path.insert(0, str(Path.cwd()))
+          from standalone import install
+          from standalone.update_channel import exclusive
+
+          tools = install.ROOT / ".nyx-tools"
+          tools.mkdir(exist_ok=True)
+          with exclusive(tools / "setup.lock"):
+              subprocess.run([
+                  sys.executable, "-B", "-m", "unittest", "-v",
+                  "standalone.test_github_sync.PrivateSync.test_completed_install_records_release_and_preserves_it_on_restart",
+              ], check=True)
       - name: Test SSD selection with simulated Windows storage commands
         shell: powershell
         run: .\standalone\windows\test-copy-storage.ps1

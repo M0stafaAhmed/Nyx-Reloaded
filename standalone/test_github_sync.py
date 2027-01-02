@@ -314,10 +314,12 @@ class PrivateSync(unittest.TestCase):
     def test_completed_install_records_release_and_preserves_it_on_restart(self):
         self.remote.interrupt = False
         sync.upload(self.root, self.files, self.raw)
-        installed = self.root.parent / "checkout/.nyx"
+        # A real installer runs this suite while holding its own checkout's setup lock.
+        checkout = self.root.parent / "checkout"
+        installed = checkout / ".nyx"
         installed.mkdir(parents=True)
         config = installed / "install.json"
-        self.enterContext(patch.multiple(install, BASE=installed, CONFIG=config))
+        self.enterContext(patch.multiple(install, ROOT=checkout, BASE=installed, CONFIG=config))
         self.enterContext(patch("sys.argv", ["install.py", "--port", "8899", "--github-release", "latest",
                                             "--data-root", str(self.dest)]))
         self.enterContext(patch.object(install, "default_data_root", side_effect=AssertionError("live data root")))
@@ -327,6 +329,7 @@ class PrivateSync(unittest.TestCase):
         self.enterContext(patch.dict("os.environ"))
         with self.assertRaises(InterruptedError):
             install.main()
+        self.assertTrue((checkout / ".nyx-tools/setup.lock").is_file())
         lock = self.dest / ".nyx-restore-v2.tag"
         self.assertEqual(lock.read_text(), self.remote.tag)
         self.assertFalse(config.exists())
