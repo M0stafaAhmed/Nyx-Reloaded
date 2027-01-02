@@ -14,6 +14,9 @@ from standalone import discovery, install, local_setup as local, profile_transfe
 from standalone.test_legacy_cache import fake_wheel
 
 
+SAMPLE_MODEL = Path("models/Local Model 7B.GGUF")
+
+
 def write(path, data=b"content"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -35,7 +38,7 @@ class LocalSetup(unittest.TestCase):
         self.checkout = self.new / "source/NYX-Windows"
         self.source = self.old / "source/renamed checkout/.nyx"
         self.profile = self.old / local.PROFILE
-        self.prometheus = write(self.old / local.MODEL, b"GGUF-sample")
+        self.prometheus = write(self.old / SAMPLE_MODEL, b"GGUF-sample")
         self.log = self.enterContext(patch("builtins.print"))
         self.enterContext(patch.object(install, "ROOT", self.checkout))
         self.enterContext(patch.object(setup_cuda, "LEGACY", self.disk / "old-studio/cache/uv/archive-v0"))
@@ -76,15 +79,15 @@ class LocalSetup(unittest.TestCase):
         write(second / "data/studio/studio.db")
         write(second / "data/studio/outputs/same/joint_head.safetensors")
         write(second / "data/studio/outputs/same/model.safetensors")
-        write(self.new / local.MODEL)
+        write(self.new / SAMPLE_MODEL)
         write(self.disk / "not-nyx/model.safetensors")
         write(self.disk / "not-nyx/studio.db")
         write(self.disk / "not-nyx/Prometheus.gguf")
-        write(self.disk / "projects/sample/node_modules/hidden" / local.MODEL)
+        write(self.disk / "projects/sample/node_modules/hidden" / SAMPLE_MODEL)
         before = snapshot(self.disk)
         found = discovery.search(self.new, self.checkout, self.disk)
         self.assertEqual([item.root for item in found], [self.old, second])
-        self.assertEqual(found[0].hits, {"Prometheus", "Decision base", "profile", "checkpoints", "datasets",
+        self.assertEqual(found[0].hits, {"GGUF models", "Decision base", "profile", "checkpoints", "datasets",
                                         "installer", "Python environment", "training checkpoints"})
         self.assertEqual(found[1].hits, {"profile", "checkpoints"})
         with patch("builtins.input", side_effect=["1", "2"]):
@@ -103,7 +106,7 @@ class LocalSetup(unittest.TestCase):
         write(self.disk / "empty/decision/checkpoints/nested/junk.exe")
         hits = discovery.search(self.new, self.checkout, self.disk)
         self.assertEqual({hit.root: hit.hits for hit in hits}, {
-            self.old: {"Prometheus"}, uploads: {"datasets"},
+            self.old: {"GGUF models"}, uploads: {"datasets"},
             training: {"training checkpoints"}, datasets: {"datasets"}})
 
     def test_no_following_links_and_no_combining_profiles(self):
@@ -161,7 +164,7 @@ class LocalSetup(unittest.TestCase):
         self.prometheus.write_bytes(b"GGUF-changed")
         with self.assertRaisesRegex(ValueError, "Source changed"):
             local.apply(plan, None, {})
-        self.assertFalse((self.new / local.MODEL).exists())
+        self.assertFalse((self.new / SAMPLE_MODEL).exists())
 
     def test_old_studio_cache_without_installed_torch_reports_three_and_does_not_write(self):
         write(self.source / "venv/pyvenv.cfg")
@@ -270,7 +273,7 @@ class LocalSetup(unittest.TestCase):
         self.assertEqual(seed, self.old)
         self.assertEqual(settings["checkpoint"], "New B20K")
         self.assertEqual((self.new / local.LIBRARY / "file.txt").read_bytes(), b"pinned")
-        self.assertEqual((self.new / local.MODEL).read_bytes(), self.prometheus.read_bytes())
+        self.assertEqual((self.new / SAMPLE_MODEL).read_bytes(), self.prometheus.read_bytes())
         target = self.new / local.PROFILE
         self.assertEqual(sorted(p.name for p in (target / "outputs").iterdir()), ["New B20K", "Other B5K", "V11"])
         self.assertFalse(list(target.rglob("script.py")))
@@ -296,19 +299,19 @@ class LocalSetup(unittest.TestCase):
             copy.side_effect = interrupt
             with self.assertRaisesRegex(OSError, "disk error"):
                 local.prepare(self.new, self.old, {})
-        self.assertFalse((self.new / local.MODEL).exists())
+        self.assertFalse((self.new / SAMPLE_MODEL).exists())
         other = self.disk / "other"
-        write(other / local.MODEL, b"GGUF-other")
+        write(other / SAMPLE_MODEL, b"GGUF-other")
         with patch("builtins.input", return_value="DATA"):
             with self.assertRaisesRegex(ValueError, "Different source"):
                 local.prepare(self.new, other, {})
             settings, seed = local.prepare(self.new, self.old, {})
             self.assertIsNone(seed)
             self.assertIsNone(settings["checkpoint"])
-            write(self.new / local.MODEL, b"GGUF-new")
+            write(self.new / SAMPLE_MODEL, b"GGUF-new")
             with self.assertRaisesRegex(ValueError, "preserved"):
                 local.prepare(self.new, self.old, {})
-        self.assertEqual((self.new / local.MODEL).read_bytes(), b"GGUF-new")
+        self.assertEqual((self.new / SAMPLE_MODEL).read_bytes(), b"GGUF-new")
         self.assertEqual(snapshot(self.old), before)
 
     def run_setup(self, *options, answers=()):
@@ -345,11 +348,11 @@ class LocalSetup(unittest.TestCase):
         with patch.object(local, "offline_status", return_value="offline"):
             build = self.run_setup("--plan", "--search-root", str(self.disk), answers=["1"])
         build.assert_not_called()
-        self.assertFalse((self.new / local.MODEL).exists())
+        self.assertFalse((self.new / SAMPLE_MODEL).exists())
         build = self.run_setup("--mode", "migrate", "--source-root", str(self.old), answers=["COPY"])
         build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=None)
         self.assertFalse((self.new / local.MARKER).exists())
-        self.assertTrue((self.new / local.MODEL).is_file())
+        self.assertTrue((self.new / SAMPLE_MODEL).is_file())
         with self.assertRaisesRegex(ValueError, "preserved"):
             self.run_setup("--mode", "fresh")
 
@@ -357,11 +360,99 @@ class LocalSetup(unittest.TestCase):
         with patch.object(discovery, "search", side_effect=AssertionError("scan")), \
              patch.object(local.github_restore, "restore", side_effect=AssertionError("network")):
             self.run_setup(answers=["2"]).assert_called_once_with(installer=True, seed=None, reuse_minor=None)
-        self.assertFalse((self.new / local.MODEL).exists())
+        self.assertFalse((self.new / SAMPLE_MODEL).exists())
         protected = write(self.disk / "live/data/nyx/studio.db", b"existing")
         with self.assertRaisesRegex(ValueError, "preserved"):
             local.check_target(self.disk / "live")
         self.assertEqual(protected.read_bytes(), b"existing")
+
+    def wizard(self, *answers):
+        # Use the production argument parser with no paths, flags or selected port.
+        base = self.checkout / ".nyx"
+        base.mkdir(parents=True, exist_ok=True)
+        write(self.checkout / "standalone/windows/tools.json", b"{}")
+        with patch.object(install, "BASE", base), patch.object(install, "CONFIG", base / "install.json"), \
+             patch.object(discovery, "drives", return_value=[self.disk]), \
+             patch.object(install, "check_port", side_effect=lambda port: port), \
+             patch.object(install.build, "main") as build, patch.object(sys, "argv", ["install.py"]), \
+             patch("builtins.input", side_effect=answers):
+            install.main()
+            return json.loads(install.CONFIG.read_bytes()), build
+
+    def test_no_arguments_detect_copy_verify_313_save_cuda_and_port(self):
+        for spec in setup_cuda.TORCH:
+            name, version = spec.split("==")
+            fake_wheel(setup_cuda.LEGACY / name, name, version, "cp313-cp313-win_amd64")
+        before = snapshot(self.old)
+        with patch.object(local, "package_plan", wraps=local.package_plan) as verify:
+            cfg, build = self.wizard("1", "COPY")
+        verify.assert_called_once_with(self.old, setup_cuda.VARIANT, preview=True)
+        build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=13)
+        self.assertEqual((cfg["root"], cfg["port"], cfg["llamaBackend"]), (str(self.new), 8899, "CUDA"))
+        self.assertEqual((self.new / SAMPLE_MODEL).read_bytes(), self.prometheus.read_bytes())
+        self.assertEqual(snapshot(self.old), before)
+        self.assertIn(str(self.new / "models"), str(self.log.call_args_list))
+
+    def test_no_args_fresh_can_opt_in_to_vulkan_and_change_port(self):
+        with patch.object(discovery, "search", side_effect=AssertionError("unexpected disk scan")):
+            cfg, _ = self.wizard("v", "p", "9090", "2")
+        self.assertEqual((cfg["llamaBackend"], cfg["port"]), ("Vulkan", 9090))
+        self.assertFalse(any((self.new / "models").iterdir()))
+
+    def test_one_live_root_and_its_backup_need_no_path_or_repeat_search(self):
+        self.populate()
+        write(self.old / "backups/archive/payload/decision/datasets/backup.jsonl")
+        with patch("builtins.input", side_effect=AssertionError("unexpected source prompt")):
+            self.assertEqual(local.select(self.new, "migrate", search=self.disk), ("migrate", self.old))
+        with patch.object(local, "restore_library"), patch("builtins.input", return_value="DATA"):
+            local.prepare(self.new, self.old, {})
+        with patch.object(discovery, "search", side_effect=AssertionError("unexpected search")):
+            self.assertEqual(local.select(self.new, "migrate"), ("migrate", self.old))
+
+    def test_multiple_models_select_by_number_skip_cancel_and_resume_exact_names(self):
+        second = write(self.old / "models/Z mixed.gguf", b"GGUF-new")
+        write(self.old / "models/ignore.bin")
+        before = snapshot(self.old)
+        with patch("builtins.input", side_effect=["4", "2", "DATA"]):
+            local.prepare(self.new, self.old, {})
+        self.assertFalse((self.new / SAMPLE_MODEL).exists())
+        self.assertEqual((self.new / "models" / second.name).read_bytes(), second.read_bytes())
+        with patch("builtins.input", side_effect=["DATA"]):
+            local.prepare(self.new, self.old, {})
+        with patch("builtins.input", return_value="s"):
+            self.assertFalse(local.model_selection(self.old))
+        with patch("builtins.input", return_value="q"), self.assertRaisesRegex(ValueError, "Cancelled"):
+            local.model_selection(self.old)
+        for entry in ("a", "2,1", "1 2"):
+            with patch("builtins.input", return_value=entry):
+                self.assertEqual(local.model_selection(self.old), [self.prometheus, second])
+        self.assertEqual(snapshot(self.old), before)
+        second.unlink()
+        with self.assertRaisesRegex(ValueError, "GGUF files changed"):
+            local.prepare(self.new, self.old, {})
+
+    def test_no_args_cancellation_after_package_review_writes_no_data(self):
+        with patch.object(local, "offline_status", return_value="offline"), self.assertRaisesRegex(ValueError, "Cancelled"):
+            self.wizard("1", "")
+        self.assertFalse((self.new / "models").exists())
+        self.assertFalse((self.new / local.MARKER).exists())
+        self.assertIn("packages verified for COPY", str(self.log.call_args_list))
+
+    def test_fresh_with_manually_placed_model_preserves_bytes_and_name(self):
+        existing = write(self.new / "models/My model.gguf", b"GGUF-local")
+        cfg, _ = self.wizard("2")
+        self.assertEqual(cfg["llamaBackend"], "CUDA")
+        self.assertEqual(existing.read_bytes(), b"GGUF-local")
+
+    def test_invalid_gguf_and_file_conflict_fail_before_copy(self):
+        self.prometheus.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "Invalid GGUF"):
+            local.inspect(self.old, self.new)
+        self.prometheus.write_bytes(b"GGUF-one")
+        dest = write(self.new / SAMPLE_MODEL, b"GGUF-two")
+        with self.assertRaisesRegex(ValueError, "Conflicting model"):
+            local.inspect(self.old, self.new)
+        self.assertEqual(dest.read_bytes(), b"GGUF-two")
 
     def test_explicit_github_stays_separate_from_local_selection(self):
         with patch.object(discovery, "search", side_effect=AssertionError("unexpected scan")), \

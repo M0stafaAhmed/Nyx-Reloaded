@@ -6,7 +6,6 @@ import stat
 
 
 SIGNATURES = {
-    "prometheus.gguf": ("models", "Prometheus"),
     "model.safetensors": ("decision/models", "Decision base"),
     "studio.db": ("data/nyx", "profile"),
     "head": ("library/ai/ai-thinking/.git", "AI-Thinking"),
@@ -20,7 +19,7 @@ DATA_LAYOUTS = {
     "data/studio/assets/datasets/uploads": "datasets",
     "decision/checkpoints": "training checkpoints",
 }
-GROUPS = {group for _, group in SIGNATURES.values()} | set(DATA_LAYOUTS.values())
+GROUPS = {group for _, group in SIGNATURES.values()} | set(DATA_LAYOUTS.values()) | {"GGUF models"}
 OMIT = {"$recycle.bin", "system volume information", "windows", "winsxs",
         "node_modules", "__pycache__", "site-packages", ".venv", ".svn"}
 REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE
@@ -55,6 +54,8 @@ def data_folder(folder):
 def identify(path, subtree=None):
     """Walk back from each filename, accepting any outer and checkout names."""
     lookup = SIGNATURES.get(path.name.casefold())
+    if path.suffix.casefold() == ".gguf":
+        lookup = ("models", "GGUF models")
     if subtree:
         from standalone.github_sync import DATA_EXT, safe_data_name
         root, group = subtree
@@ -124,7 +125,7 @@ def search(target, checkout, start=None):
                                 if getattr(item.stat(follow_symlinks=False), "st_file_attributes", 0) & REPARSE:
                                     continue
                                 stack.append((Path(item.path), subtree))
-                            elif (name in SIGNATURES or subtree) and item.is_file(follow_symlinks=False):
+                            elif (name in SIGNATURES or name.endswith(".gguf") or subtree) and item.is_file(follow_symlinks=False):
                                 info = item.stat(follow_symlinks=False)
                                 if not info.st_size or getattr(info, "st_file_attributes", 0) & REPARSE:
                                     continue

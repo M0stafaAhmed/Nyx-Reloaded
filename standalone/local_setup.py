@@ -12,7 +12,7 @@ import tempfile
 from standalone import discovery, github_restore, github_sync, install, legacy_cache, profile_transfer
 
 LIBRARY = Path("library/AI/AI-Thinking")
-MODEL = Path("models/Prometheus.gguf")
+MODELS = Path("models")
 PROFILE = Path("data/nyx")
 PROFILES = (PROFILE, Path("data/studio"))
 MARKER = ".nyx-local-copy.json"
@@ -50,7 +50,7 @@ def profile_choice(root, available):
 
 
 def looks_like_nyx(root):
-    return bool(profiles(root) or direct(root / MODEL).is_file()
+    return bool(profiles(root) or install.gguf_files(root / MODELS)
                 or direct(root / "decision/models/model.safetensors").is_file()
                 or direct(root / "decision/datasets").is_dir()
                 or direct(root / LIBRARY / ".git").is_dir() or list(legacy_cache.checkouts(root)))
@@ -68,6 +68,29 @@ def choose(title, items):
         print("Choose a listed number.")
 
 
+def welcome(root, port, backend):
+    print(f"\nNYX | Install in {root}")
+    print("  [1] Copy a previous installation. Find local data and verify reusable packages.")
+    print("  [2] Start fresh. Empty profile, no models or training data imported.")
+    print("  [3] Restore the published GitHub backup, including its chats and settings.")
+    print("  [4] Advanced import. Pick a transfer folder or individual files.")
+    print("  [V] Use Vulkan for GGUF    [C] Use CUDA    [P] Change port    [Q] Cancel")
+    print("NYX | The Decision model requires NVIDIA CUDA in every mode.")
+    while True:
+        print(f"NYX | GGUF engine: {backend} | Port: {port}. Press 1-4 to continue.")
+        choice = input("Setup choice: ").strip().lower()
+        if choice in ("1", "2", "3", "4"):
+            return ("migrate", "fresh", "github", "manual")[int(choice)-1], port, backend
+        if choice == "q":
+            raise ValueError("Cancelled before installing or copying data.")
+        if choice in ("v", "c"):
+            backend = "Vulkan" if choice == "v" else "CUDA"
+        elif choice == "p":
+            port = install.ask_port(port)
+        else:
+            print("Enter 1, 2, 3, 4, V, C, P or Q.")
+
+
 def select(root, mode, source=None, search=None):
     if source:
         if mode not in ("auto", "migrate"):
@@ -77,15 +100,27 @@ def select(root, mode, source=None, search=None):
         return mode, None
     print(f"NYX | Destination: {root}")
     if mode == "auto":
-        options = {"Find an old installation and copy its data": "migrate",
-                   "Start fresh without personal data": "fresh",
-                   "Restore the published GitHub backup": "github",
-                   "Choose individual files or a transfer pack": "manual"}
-        mode = options[choose("How should NYX start?", list(options))]
+        mode, _, _ = welcome(root, 8899, "CUDA")
         if mode != "migrate":
             return mode, None
+    marker = direct(root / MARKER)
+    if marker.is_file() and not search:
+        prior = json.loads(marker.read_bytes())
+        print("NYX | Resuming the recorded copy. Files and the source snapshot will be rechecked.")
+        return mode, direct(Path(prior["source"]))
+    print("NYX | Looking for local NYX folders. This may take several minutes. No files will be moved.")
     found = discovery.search(root, install.ROOT, search)
     if found:
+        # A payload under an installation's own backups is not a second live installation.
+        known = {c.root for c in found}
+        roots = [c for c in found if not any(p.name.casefold() == "backups" and p.parent in known
+                                            for p in c.root.parents)]
+        if len(roots) == 1 and (len(found) == 1 or {"profile", "checkpoints"} <= roots[0].hits):
+            print(f"NYX | Found {roots[0]}")
+            if len(found) > 1:
+                print("NYX | Nested backup folders left out. No sources will be combined.")
+            return mode, roots[0].root
+        print("NYX | More than one possible installation. Choose the folder you recognize.")
         choice = choose("Select one source", [*found, "Enter another folder"])
         if isinstance(choice, discovery.Candidate):
             return mode, choice.root
@@ -104,6 +139,12 @@ def check_target(root, *, resuming=False):
     if not resuming:
         for name in ("data", "models", "decision", "library", "runtime", MARKER):
             path = direct(root / name)
+            if name == "models" and path.is_dir():
+                # Support a model copied manually before first setup. Never replace it.
+                if all(p.is_file() and p.suffix.casefold() == ".gguf" for p in path.iterdir()):
+                    for model in install.gguf_files(path):
+                        install.verify_gguf(model)
+                    continue
             if path.exists() and (not path.is_dir() or has_data(path)):
                 raise ValueError(f"Existing data preserved at {path}. Choose a fresh destination.")
 
@@ -169,7 +210,10 @@ class Plan:
         print(f"NYX | Destination: {self.root}")
         print(f"NYX | {len(self.files)} files, {total/GIB:.2f} GiB. Remaining data {needed/GIB:.2f} GiB.")
         print(f"NYX | Free: {free/GIB:.2f} GiB. Allow additional space for the build and CUDA.")
-        print("NYX | Prometheus:", "copy" if self.root / MODEL in self.files else "not found, add later")
+        models = [p for p in self.files if p.parent == self.root / MODELS]
+        print(f"NYX | GGUF files to copy: {len(models)}. Put your .gguf model in {self.root / MODELS}.")
+        for path in models:
+            print("  ", path.name)
         print("NYX | Decision base:", "copy" if self.root / "decision/models/model.safetensors" in self.files else "not found")
         print("NYX | Tokenizer maps to copy:", sum(p.name.casefold() in TOKEN_MAPS for p in self.files))
         print("NYX | Merged checkpoints:", len(self.runs), "| Datasets and uploads:",
@@ -194,7 +238,33 @@ def tokenizer_file(path):
     return path.name.casefold() in TOKEN_MAPS and github_sync.safe_data_name(path.parent.as_posix())
 
 
-def inspect(source, root, profile=None):
+def model_selection(source, saved=None):
+    files = install.gguf_files(source / MODELS)
+    if saved is not None:
+        selected = [p for p in files if p.name in saved]
+        if [p.name for p in selected] != saved:
+            raise ValueError("Previously selected GGUF files changed. Keep the original installation.")
+        return selected
+    if len(files) <= 1:
+        return files
+    print("NYX | Several .gguf files found. Select the files to copy, or add one later.")
+    print("NYX | Include all parts of a split model. You choose what to load in NYX.")
+    for i, path in enumerate(files, 1):
+        print(f"  [{i}] {path.name} ({path.stat().st_size/GIB:.2f} GiB)")
+    while True:
+        answer = input("File numbers (e.g. 1,3), A for all, S to skip, Q to cancel: ").strip().lower()
+        if answer == "q":
+            raise ValueError("Cancelled before copying.")
+        if answer in ("a", "s"):
+            return files if answer == "a" else []
+        parts = answer.replace(",", " ").split()
+        if parts and all(p.isdecimal() and len(p) <= 9 and 1 <= int(p) <= len(files) for p in parts):
+            indices = {int(p) for p in parts}
+            return [p for i, p in enumerate(files, 1) if i in indices]
+        print("Choose listed numbers, A, S or Q.")
+
+
+def inspect(source, root, profile=None, saved_models=None):
     check_root(source)
     check_root(root)
     if (source.is_relative_to(root) or root.is_relative_to(source)
@@ -208,12 +278,13 @@ def inspect(source, root, profile=None):
     if profile not in (available or [PROFILE]):
         raise ValueError("The selected source profile is no longer available.")
     plan = Plan(source, root, profile)
-    model = direct(source / MODEL)
-    if model.is_file():
-        with model.open("rb") as stream:
-            if stream.read(4) != b"GGUF":
-                raise ValueError(f"Invalid GGUF file: {model}")
-        plan.add(model, MODEL)
+    for model in model_selection(source, saved_models):
+        install.verify_gguf(model)
+        staged = direct(root / MODELS / model.name)
+        if staged.exists() and (staged.stat().st_size != model.stat().st_size
+                                or install.sha(staged) != install.sha(model)):
+            raise ValueError(f"Conflicting model at {staged}. Both files preserved.")
+        plan.add(model, MODELS / model.name)
     for folder, dest in (("decision/models", "decision/models"),
                          ("decision/datasets", "decision/datasets"),
                          ("decision/checkpoints", "decision/checkpoints"),
@@ -323,10 +394,13 @@ def apply(plan, checkpoint, receipt):
     marker = direct(root / MARKER)
     check_target(root, resuming=marker.exists())
     record = dict(source=str(plan.source), profile=str(plan.profile), snapshot=fingerprint(plan),
-                  checkpoint=checkpoint)
+                  checkpoint=checkpoint, models=[p.name for p in plan.files if p.parent == root / MODELS])
     root.mkdir(parents=True, exist_ok=True)
     if marker.exists():
-        if json.loads(marker.read_bytes()) != record:
+        previous = json.loads(marker.read_bytes())
+        # Early markers included the model files in the snapshot only.
+        previous.setdefault("models", record["models"])
+        if previous != record:
             raise ValueError("Different source, selection or changed snapshot. Keep this copy and use an empty destination.")
     else:
         with tempfile.TemporaryDirectory(dir=root) as work:
@@ -408,22 +482,26 @@ def package_plan(source, variant, *, preview):
     return minor if "torch" in verified else None
 
 
-def prepare(root, source, receipt, *, preview=False):
+def prepare(root, source, receipt, *, preview=False, guided=False):
     marker = direct(root / MARKER)
     check_target(root, resuming=marker.exists())
     prior = json.loads(marker.read_bytes()) if marker.exists() else None
-    plan = inspect(source, root, Path(prior["profile"]) if prior else None)
+    plan = inspect(source, root, Path(prior["profile"]) if prior else None,
+                   prior.get("models") if prior else None)
     plan.describe()
     variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
     print("NYX | Missing dependencies and the required AI-Thinking revision may need internet.")
-    if preview:
+    if preview or guided:
         if variant in {"cu126", "cu128"}:
-            package_plan(source, variant, preview=True)
+            verified_minor = package_plan(source, variant, preview=True)
         else:
+            verified_minor = None
             print("NYX | Unknown GPU compatibility. Local package check deferred.")
+    if preview:
         return None, None
     checkpoint = None
     if plan.runs:
+        print("NYX | All complete checkpoints will be copied. The default sets the initial chat selection.")
         checkpoint = prior["checkpoint"] if prior else plan.preferred
         if not checkpoint:
             checkpoint = plan.runs[0] if len(plan.runs) == 1 else choose("Default Decision checkpoint", plan.runs)
@@ -433,11 +511,12 @@ def prepare(root, source, receipt, *, preview=False):
     else:
         print("NYX | No complete checkpoint. Guided chat will be off.")
     print("NYX | Stop the old server and training. Use only your own trusted installation.")
-    print("NYX | COPY matches CUDA Python to verified Torch from NYX, Studio or local caches.")
-    print("NYX | DATA skips installed environments and the selected folder's package caches.")
+    print("NYX | COPY imports the listed data and reuses compatible local packages.")
+    print("NYX | DATA imports the same data without reusing the selected installation's packages.")
     answer = input("Type COPY or DATA to proceed, or press Enter to cancel: ").strip().upper()
     if answer not in ("COPY", "DATA"):
         raise ValueError("Cancelled before copying.")
     if answer == "COPY":
-        receipt["reuse_minor"] = package_plan(source, variant, preview=False)
+        receipt["reuse_minor"] = verified_minor if guided else package_plan(source, variant, preview=False)
+    print("NYX | Copying and verifying your selection. The original folder stays in place.", flush=True)
     return apply(plan, checkpoint, receipt), source if answer == "COPY" else None

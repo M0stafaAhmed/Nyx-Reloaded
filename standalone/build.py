@@ -90,8 +90,10 @@ def main(*, installer=False, seed=None, reuse_minor=None):
         if path.resolve() != path and os.name == "nt":
             raise SystemExit(f"Refusing redirected build path: {path}")
     if not (resume and done.is_file()):
+        print("NYX | Preparing interface dependencies. Missing npm packages may download.", flush=True)
         run(npm, "ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", cwd=APP)
         run(npm, "run", "build", cwd=APP)
+        print("NYX | Packaging NYX from this checkout.", flush=True)
         run(uv, "build", "--wheel", "--out-dir", wheels)
     wheel, = wheels.glob("*.whl")
     with zipfile.ZipFile(wheel) as archive:
@@ -115,6 +117,7 @@ def main(*, installer=False, seed=None, reuse_minor=None):
             if reuse_minor is not None:
                 env["NYX_REQUIRE_LOCAL_TORCH"] = "1"
         run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py", env=env)
+        print("NYX | Decision GPU check passed. Running installation tests.", flush=True)
         run(cuda_python(), "-B", "-m", "unittest",
             "discover", "-s", "standalone")
         print("Windows CUDA build ready.")

@@ -1,6 +1,6 @@
 # NYX on a second Windows PC
 
-This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and current driver, Vulkan support for the default portable server, Windows PowerShell 5.1 and enough free space for the build, downloads and a second copy of the selected models. Internet is required for the first build. No preinstalled Git, Python, Node, uv or stock Studio is required. This installer does not install device drivers or change the system PATH.
+This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and current driver, Windows PowerShell 5.1 and enough free space for the build, downloads and a second copy of the selected models. Internet is required for the first build. No preinstalled Git, Python, Node, uv or stock Studio is required. This installer does not install device drivers or change the system PATH.
 
 ## Copy from an older installation
 
@@ -10,7 +10,7 @@ For a new Git installation, save the current [Restore-NYX.ps1](https://raw.githu
 .\Restore-NYX.ps1
 ```
 
-The default destination is `D:\NYX` or the NYX folder in your Windows profile if D is unavailable. The default port is 8899. Select a mode in the menu or pass one explicitly.
+The default destination is `D:\NYX` or the NYX folder in your Windows profile if D is unavailable. No folder arguments are required. The menu shows the GGUF engine and port (CUDA and 8899 on a new installation). Press V for Vulkan, C for CUDA or P to change the port, then enter a mode number. Copy includes discovery, a package review and confirmation in the same session. On a normal run an unbuilt preview checkout can fast-forward to main after checking its origin, branch, tracked files and history. A started migration keeps its code. An already configured installation starts without being reinstalled. For an alternate destination use `-DataRoot`.
 
 | Mode | What it does |
 | --- | --- |
@@ -21,15 +21,15 @@ The default destination is `D:\NYX` or the NYX folder in your Windows profile if
 
 If you already have a new checkout, run `.\Install-NYX.ps1` there with the same mode and folder options. For an existing working installation, update in Studio instead. Never run an old launcher from a renamed folder assuming its saved paths have changed.
 
-### Find and preview
+### Optional separate preview
 
 ```powershell
 .\Restore-NYX.ps1 -Plan -SearchRoot 'D:\' -DataRoot 'D:\NYX'
 ```
 
-Omit `-SearchRoot` to scan fixed local drives. Search starts with files such as Prometheus.gguf, studio.db, model.safetensors, joint_head.safetensors and install.json. For each match it walks up the expected NYX subfolders. The outer folder can have any name. Separate installations are listed independently, with the most matching categories first. Missing items in this list are search hints. Setup verifies the selected files separately. Certain system and generated directories, linked folders, offline placeholders, inaccessible entries and the destination are skipped. Use `-SourceRoot` instead of `-SearchRoot` to select a known data root directly.
+Omit `-SearchRoot` to scan fixed local drives. Search starts with files such as any .gguf in a models folder, studio.db, model.safetensors, joint_head.safetensors and install.json. For each match it walks up the expected NYX subfolders. The outer folder can have any name. Separate installations are listed independently, with the most matching categories first. Missing items in this list are search hints. Setup verifies the selected files separately. Certain system and generated directories, linked folders, offline placeholders, inaccessible entries and the destination are skipped. Use `-SourceRoot` instead of `-SearchRoot` to select a known data root directly.
 
-The preview can download the new source, portable Git, uv and Python. It stops before copying data, installing PyTorch, building the app or starting the server. A subsequent run can reuse the checkout it prepared.
+The preview can download the new source, portable Git, uv and Python. It stops before copying data, installing PyTorch, building the app or starting the server. A subsequent run can reuse the checkout it prepared. A standalone preview does not save a source choice. The normal wizard scans once and verifies the selection again during copying. With one clear live installation, nested backup payloads are left out. Select a particular backup with `-SourceRoot` if needed.
 
 ### How COPY chooses Python
 
@@ -45,6 +45,8 @@ Local model folders retain `special_tokens_map.json` and `added_tokens.json` whe
 
 ### Confirm the copy
 
+The wizard already includes this step. For advanced use, the following command skips discovery when the old and new locations are known.
+
 ```powershell
 .\Restore-NYX.ps1 -Mode Migrate -SourceRoot 'D:\NYX-legacy' -DataRoot 'D:\NYX'
 ```
@@ -53,11 +55,11 @@ If both `data/nyx` and `data/studio` are present, choose one. The installer neve
 
 - Type `COPY` to copy the selected data and try compatible local packages from your trusted NYX and original Studio installations. Package records check file integrity but do not authenticate the old installation.
 - Type `DATA` to skip installed environments and the selected folder's package caches. The regular uv and Studio caches can still be used. Press Enter to cancel.
-- The copy includes Prometheus.gguf when present, supported base model files, datasets and uploads, supported checkpoint files and all complete merged Decision runs in the selected profile. NYX imports the supported chat and settings fields into a fresh database. Sign in or set up the new local account separately.
+- The copy includes the selected GGUF files when present, supported base model files, datasets and uploads, supported checkpoint files and all complete merged Decision runs in the selected profile. NYX imports the supported chat and settings fields into a fresh database. Sign in or set up the new local account separately.
 - The old code, login databases, virtual environments, arbitrary executable files, other GGUFs and unsupported training state stay behind. Keep the original for those files. When a merged run needs AI-Thinking and its pinned revision is missing, NYX fetches that revision from the public library.
 - NYX builds an independent environment. Matching archive checksums allow reuse of cached tools. In COPY mode it verifies compatible installed torch, torchvision and torchaudio files and checks local caches before downloading unresolved dependencies. A GPU kernel check must still pass. Allow extra space for the new environment, temporary package files and the interface build.
 
-If interrupted, use the same checkout, source, profile and destination. NYX checks the recorded source and verifies existing files before reusing them. Changed inputs or conflicting files stop the copy. Keep both folders and use a clean destination if they disagree. After startup, verify the selected model, assisted chat, history, datasets and training runs before retiring the old folder. An application rollback does not undo a data migration.
+If interrupted, run the same installer again. A recorded local copy remembers its source, profile, checkpoint and selected GGUF names. NYX checks the recorded source and verifies existing files before reusing them. Changed inputs or conflicting files stop the copy. Keep both folders and use a clean destination if they disagree. After startup, verify the selected model, assisted chat, history, datasets and training runs before retiring the old folder. An application rollback does not undo a data migration.
 
 ## NYX Studio updates
 
@@ -83,11 +85,11 @@ For an extracted ZIP or a checkout on the old standalone branch, follow the [Git
 
 ## Optional local install
 
-Select **Choose individual files or a transfer pack** for the manual procedure below.
+Select **4 · Advanced import** for the manual procedure below.
 
 1. Download the [standalone source ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/main.zip). Verify the source before running it. If Windows marks the downloaded archive as blocked, review its Properties before extracting. Use a new short folder such as `D:\NYX\source\NYX-Windows`. Keep this folder after installation.
-2. Run `.\Install-NYX.ps1` in PowerShell from the extracted folder. It prepares private tools, asks for a free local port (Enter uses 8899, 8888 is reserved) and offers `D:\NYX` for data, or the user profile's NYX folder when drive D is absent. Choose a dedicated folder outside the source. It creates directories and copies missing files. Conflicts stop the import.
-3. Enter the path to your trusted private transfer folder if you made one below. Otherwise press Enter. You can supply the complete AI-Thinking Git directory, a GGUF file and a merged Clef Decision checkpoint individually. Use only trusted files. When prompted, explicitly accept setup mode if the library or checkpoint is unavailable. Setup mode opens the app with guided chat off. Rerun the installer later to add missing data.
+2. Run `.\Install-NYX.ps1` in PowerShell from the extracted folder. It prepares private tools, defaults to port 8899 (P changes it, 8888 is reserved) and uses `D:\NYX` for data, or the user profile's NYX folder when drive D is absent. Choose a dedicated folder outside the source. It creates directories and copies missing files. Conflicts stop the import.
+3. Enter the path to your trusted private transfer folder if you made one below. Otherwise press Enter. You can supply the complete AI-Thinking Git directory, a GGUF file and a merged Clef Decision checkpoint individually. Use only trusted files. When prompted, explicitly accept setup mode if the library or checkpoint is unavailable. Setup mode opens the app with guided chat off. Run `.\Install-NYX.ps1 -Mode Manual` later to add missing data.
 4. Keep the console open. It runs the frontend build, Python package build, CUDA check and tests. On success it starts NYX. Open the loopback URL shown and use the local first-login instructions. Keep the setup code private. Select the imported GGUF from the local models list and turn on thinking for guided chat. A first-launch Decision default is supplied when a checkpoint was imported. Saved settings take precedence.
 5. Stop with Ctrl+C. Next time, run `.\Start-NYX.ps1`. To change the saved port, rerun the installer with the server stopped. A one-time PowerShell override is `.\Start-NYX.ps1 -Port 9001`. Do not use `-Restored` on a fresh PC.
 
@@ -99,7 +101,7 @@ Use a fresh extraction of the same ZIP or the synced branch. Close training befo
 .\Export-NYX-Private.ps1 -Destination 'E:\NYX-Private'
 ~~~
 
-Choose an unused folder on a trusted drive outside Git. The script lists merged candidates in `D:\NYX\data\studio\outputs` and lets you pick a number or enter an absolute checkpoint directory. Select the trained run you want, including tokenizer, model and joint head files. The base training model alone cannot substitute for that run. Supply `-Checkpoint`, `-Library`, `-Model` to override paths, or `-SkipGGUF` if supplying the GGUF later. The default GGUF is `D:\NYX\models\Prometheus.gguf`.
+Choose an unused folder on a trusted drive outside Git. The script lists merged candidates in `D:\NYX\data\studio\outputs` and lets you pick a number or enter an absolute checkpoint directory. Select the trained run you want, including tokenizer, model and joint head files. The base training model alone cannot substitute for that run. Supply `-Checkpoint`, `-Library`, `-Model` to override paths, or `-SkipGGUF` if supplying the GGUF later. The exporter prints the models folder. Pick a file or press Enter to leave GGUF files out.
 
 The pack contains a shallow Git snapshot of the required AI-Thinking revision and its tracked files, selected model assets and a marker. Keep the whole folder including hidden files private. Do not commit it or send it to a public repository. The exporter writes a new local folder only. It excludes the original Git remote, previous revisions, chats, logins, old environments and training datasets. Keep the [separate backup](RECOVERY.md) for history and recovery. Training from the original base requires the full base model folder and datasets separately.
 
@@ -107,25 +109,25 @@ The pack contains a shallow Git snapshot of the required AI-Thinking revision an
 
 Stop NYX and fast-forward the existing checkout on main. Select a runtime per session. A working installation needs no rebuild, profile restore or new model download.
 
-| PowerShell command | GGUF runtime | Prometheus memory policy |
+| PowerShell command | GGUF runtime | Local GGUF memory policy |
 | --- | --- | --- |
-| `.\Start-NYX.ps1` | Original configured server | Saved settings |
+| `.\Start-NYX.ps1` | Saved engine or original server | Saved settings |
 | `.\Start-NYX.ps1 -Backend CUDA` | CUDA | Saved settings |
 | `.\Start-NYX.ps1 -Backend CUDA -MaxVRAM` | CUDA | Maximum GPU budget with host overflow |
 | `.\Start-NYX.ps1 -Backend Vulkan` | Portable Vulkan | Saved settings |
 
-`-MaxVRAM` can also be used on its own with the configured server. These options apply only to an installed session. Omit them on the next start to restore the original behavior. The CUDA server and its dependencies are downloaded only when requested.
+`-MaxVRAM` can also be used on its own with the configured server. These options apply only to an installed session. Omit them on the next start to restore the original behavior. Setup saves the GGUF engine in `.nyx/install.json`. New installs use CUDA unless you choose Vulkan. Earlier configurations without a saved choice keep their existing engine. You can pass `-Backend Vulkan` or `-Backend CUDA` to the installer to set the choice explicitly. The launcher prepares only the selected engine, including any missing DLLs. CUDA failures stop the launch and explain how to retry.
 
 With `-Backend CUDA`, the launcher checks the PyTorch environment and the GGUF server separately. On the cu128 profile it selects llama.cpp b13866 CUDA 13.5 for Blackwell. Use a current NVIDIA driver with CUDA 13 support. The cu126 profile uses the CUDA 12.4 build for older devices. The portable server reuses matching local runtime libraries before downloading a separate DLL archive. Both downloads together are about 627 MiB on a fresh cu128 installation.
 
-When using both switches, look for `NYX | GGUF` and a CUDA device name at startup. Load `Prometheus.gguf` and look for `NYX | Prometheus GPU weights` to check actual placement. The displayed host figure estimates the portion of the model in system memory. Windows, Python, cache and active conversations also consume RAM. The server log lives under `data/nyx/logs/llama-server` in the data folder.
+When using both switches, look for `NYX | GGUF` and a CUDA device name at startup. Load your chosen GGUF and look for `NYX | GGUF GPU weights` to check actual placement. The displayed host figure estimates the portion of the model in system memory. Windows, Python, cache and active conversations also consume RAM. The server log lives under `data/nyx/logs/llama-server` in the data folder.
 
-With `-MaxVRAM`, Prometheus loads use Auto with the maximum VRAM budget, a safety reserve and one slot when concurrency was left at its default. Explicit context length and explicit concurrency are preserved. Smaller contexts leave more space for model layers. Saved manual layer counts and device placement are bypassed for this model at runtime. Other models retain their placement settings. An explicit CUDA launch stops if the server cannot see a CUDA device. MaxVRAM stops the load when the model reports zero GPU weights.
+With `-MaxVRAM`, GGUF files directly inside your models folder use Auto with the maximum VRAM budget, a safety reserve and one slot when concurrency was left at its default. Explicit context length and explicit concurrency are preserved. Smaller contexts leave more space for model layers. Saved manual layer counts and device placement are bypassed for this model at runtime. Models outside that folder retain their placement settings. An explicit CUDA launch stops if the server cannot see a CUDA device. MaxVRAM stops the load when the model reports zero GPU weights.
 
 ## Storage and recovery
 
 - Source-local `.nyx-tools` contains the portable tools and downloaded archives. SHA-256 pins are in [tools.json](windows/tools.json). The Node pin matches the project's prebuilt manifest. MinGit, uv and the Windows CUDA archives use their GitHub release asset digests. uv provisions its managed Python 3.12.16. Existing compatible Studio cache entries remain read-only.
 - Source-local `.nyx` contains environments, build markers and `install.json`. Do not move a built environment to another PC. Re-extract into a new folder for a different source version. The installer refuses to convert an existing manual build.
 - Under the chosen data root, NYX uses `models`, `library\AI\AI-Thinking`, and a persistent `data\nyx` profile with `outputs` for merged runs. The training, backup, runtime and log directories are reserved separately. The installer leaves `data\studio` and the original user profile alone. By default the installer keeps the original local server or provisions portable Vulkan. For `-Backend CUDA`, a configured local server is reused if it lists a CUDA device. Otherwise NYX prepares its own pinned CUDA build. The previous runtime and any Vulkan archives are left intact.
-- On interruption, rerun Install-NYX.cmd from the same folder. Select the same data root and pack. Completed tools and the finished wheel are reused. CUDA setup retries missing packages. A corrupted archive, unknown environment, invalid method snapshot, unavailable port or failed CUDA probe stops setup. Check the console before retrying. Do not erase the working installation.
+- On interruption, rerun Install-NYX.ps1 from the same folder. Select the same data root and pack. Completed tools and the finished wheel are reused. CUDA setup retries missing packages. A corrupted archive, unknown environment, invalid method snapshot, unavailable port or failed CUDA probe stops setup. Check the console before retrying. Do not erase the working installation.
 - This is a source installer with network downloads. The Windows GPU and actual checkpoint still require acceptance on the target machine. Technical package names, compatibility identifiers, license notices and references to upstream providers remain intact.

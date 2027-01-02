@@ -1,22 +1,35 @@
 # Nyx-Reloaded
 
-The Windows installer and source updates follow `main`. The original worktrees and private data remain separate. No migration, model activation, or database import happens during the build.
+## Install on Windows
 
-## Choose a Windows setup
+Use 64-bit Windows PowerShell on a Windows x64 PC with an NVIDIA GPU and a working driver. Close your old NYX server and training jobs before copying. Keep your old folder and backups. Git, Python, Node, uv and stock Studio are not prerequisites.
 
-Run the latest [Restore-NYX.ps1](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1) in PowerShell from outside the destination. It installs the Git edition from `main` and offers a local copy, a fresh start, a GitHub restore or manual selection. The default port is 8899.
+[Download the PowerShell installer](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1) or paste this block in PowerShell to get and run the same script from this repository.
 
-If you renamed a complete installation, keep it intact and use a separate empty destination. Preview a local migration with `.\Restore-NYX.ps1 -Plan`. NYX searches for files on local fixed drives and groups the matches by installation. To use one known folder directly, run `.\Restore-NYX.ps1 -Mode Migrate -SourceRoot 'D:\NYX-legacy' -DataRoot 'D:\NYX'`. Read the [local migration guide](standalone/INSTALL.md#copy-from-an-older-installation) before confirming.
+```powershell
+& {
+    $setup = Join-Path $env:TEMP ("Restore-NYX-" + [guid]::NewGuid() + ".ps1")
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1' -OutFile $setup -ErrorAction Stop
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $setup
+}
+```
 
-## Restore a published backup on another PC
+Setup prepares a private copy of the tools and downloads the source from `main`. It shows the destination, port and GGUF engine. You can accept the defaults by choosing a setup mode.
 
-Run `.\Restore-NYX.ps1 -Mode GitHub` on a fresh PC or `./Install-NYX.ps1 -FromGitHub -Port 8899` in the updated checkout. This downloads the complete public backup and the required AI-Thinking revision directly without GitHub sign-in. It includes any published chat history and settings. Copy Prometheus.gguf manually. See the [GitHub transfer guide](standalone/GITHUB-TRANSFER.md) for verification, recovery and the separate private mode. Personal uploads require a private destination.
+| Choose | What happens |
+| --- | --- |
+| **1 · Copy** | Find an older NYX installation on local drives. Review the data and compatible packages, then type `COPY` to continue in the same window. |
+| **2 · Fresh** | Create an empty profile. Add models later. Guided chat needs a library and a Decision checkpoint. |
+| **3 · GitHub** | Restore the published backup including its chats and settings. You will be asked to confirm. GGUF files are separate. |
+| **4 · Advanced** | Choose a transfer folder or individual files. |
 
-## Install NYX on a new Windows PC
+If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all or `S` to skip. Copying leaves the old files in place. A separate preview command is optional.
 
-Download the [standalone ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/main.zip), extract it into a fresh short folder and launch `./Install-NYX.ps1`. See the [Windows setup and private model transfer guide](standalone/INSTALL.md) first. `./Start-NYX.ps1` reuses the chosen port and data folder. The optional local export helper prepares the private library snapshot, merged Decision checkpoint and GGUF without uploading them.
+**Where do my models go?** Put your `.gguf` files directly in the models folder printed by setup, usually `D:\NYX\models` or `$env:USERPROFILE\NYX\models`. Keep their filenames. Open the local address shown, usually `http://127.0.0.1:8899`, and select your model in NYX.
 
-Use `.\Start-NYX.ps1 -Backend CUDA -MaxVRAM` for an [optional CUDA session](standalone/INSTALL.md#windows-cuda-upgrade). Starting without flags keeps the installed GGUF runtime and model settings.
+**GPU and port** · New installations select CUDA for the GGUF server. Press `V` before choosing a mode to save Vulkan instead, `C` for CUDA or `P` to change the port. Decision uses its own PyTorch CUDA environment. CUDA device checks and model placement are separate. A failed CUDA check stops the launch. NYX never silently switches to Vulkan.
+
+**Next launch** · Use the `Start-NYX.ps1` command printed at the end of setup. The same installer detects a finished installation and starts it with its saved settings. For advanced options see [setup and recovery](standalone/INSTALL.md), [GPU choices](standalone/INSTALL.md#windows-cuda-upgrade) and [GitHub transfer](standalone/GITHUB-TRANSFER.md).
 
 NYX is an independent custom build of Unsloth Studio. The browser About page links to the pinned upstream source, the NYX source and license information.
 

@@ -8,15 +8,23 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 from tests.test_llama_cpp_placement import _backend_non_vulkan, _launch
 
 
-def test_prometheus_priority_is_local_to_the_installed_model(monkeypatch):
-    intent = GgufLoadIntent("local", gguf_path="PROMETHEUS.gguf", n_parallel=2, n_ctx=8192,
+def test_vram_priority_is_scoped_to_the_gguf_directory(tmp_path, monkeypatch):
+    path = tmp_path / "My Model.GGUF"
+    path.touch()
+    monkeypatch.setenv("NYX_MODEL_DIRECTORY", str(tmp_path))
+    intent = GgufLoadIntent("local", gguf_path=str(path), n_parallel=2, n_ctx=8192,
                             gpu_memory_mode="manual", gpu_layers=0, gpu_ids=(1,),
                             extra_args=("--fit-target", "4096", "--device=none", "--no-warmup"))
-    monkeypatch.delenv("NYX_PROMETHEUS_MAX_VRAM", raising=False)
+    monkeypatch.delenv("NYX_GGUF_MAX_VRAM", raising=False)
     assert not nyx_cuda.managed(intent)
-    monkeypatch.setenv("NYX_PROMETHEUS_MAX_VRAM", "1")
+    monkeypatch.setenv("NYX_GGUF_MAX_VRAM", "1")
     assert nyx_cuda.managed(intent)
     assert not nyx_cuda.managed(replace(intent, gguf_path="Other.gguf"))
+    other = tmp_path / "elsewhere" / path.name
+    other.parent.mkdir()
+    other.touch()
+    assert not nyx_cuda.managed(replace(intent, gguf_path=str(other)))
+    assert not nyx_cuda.managed(replace(intent, gguf_path=str(tmp_path / "missing.gguf")))
     auto = nyx_cuda.auto_intent(intent)
     assert auto.gpu_memory_mode == "auto" and auto.gpu_layers == -1 and auto.gpu_ids is None
     assert auto.n_parallel == 2 and auto.n_ctx == 8192
@@ -25,12 +33,12 @@ def test_prometheus_priority_is_local_to_the_installed_model(monkeypatch):
 
 
 @pytest.mark.parametrize("gpu", [True, False])
-def test_prometheus_over_12gb_uses_fit_or_stops(tmp_path, monkeypatch, capsys, gpu):
-    monkeypatch.setenv("NYX_PROMETHEUS_MAX_VRAM", "1")
+def test_gguf_over_12gb_uses_fit_or_stops(tmp_path, monkeypatch, capsys, gpu):
+    monkeypatch.setenv("NYX_GGUF_MAX_VRAM", "1")
     monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 32768))
     monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 22000))
     backend, gguf = _backend_non_vulkan(tmp_path, memory=[(0, 10850, 12288)])
-    gguf = gguf.rename(tmp_path / "Prometheus.gguf")
+    monkeypatch.setenv("NYX_MODEL_DIRECTORY", str(gguf.parent))
     backend._get_gguf_size_bytes = lambda path: 14439363584
     backend._gguf_read_bytes = lambda path, **kwargs: 14439363584
 

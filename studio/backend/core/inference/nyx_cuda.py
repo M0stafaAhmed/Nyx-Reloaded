@@ -1,4 +1,4 @@
-"""Optional GPU placement for the installed Prometheus GGUF only."""
+"""Optional GPU placement for GGUF files in the configured local models folder."""
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -7,11 +7,13 @@ from core.inference.llama_server_args import strip_shadowing_flags
 
 
 def managed(intent):
-    return (
-        os.environ.get("NYX_PROMETHEUS_MAX_VRAM") == "1"
-        and bool(intent.gguf_path)
-        and Path(intent.gguf_path).name.casefold() == "prometheus.gguf"
-    )
+    root = os.environ.get("NYX_MODEL_DIRECTORY")
+    if not (root and intent.gguf_path and os.environ.get("NYX_GGUF_MAX_VRAM") == "1"):
+        return False
+    path = Path(intent.gguf_path)
+    folder = Path(root)
+    return (path.suffix.casefold() == ".gguf" and path.is_absolute() and path.parent == folder
+            and path.resolve() == path and path.is_file() and not path.is_symlink())
 
 
 def auto_intent(intent):
@@ -45,11 +47,11 @@ def report(placement, counts, unavailable):
     gpu = placement.get("gpu_mib") if placement else None
     if unavailable or gpu == 0 or (not gpu and counts and counts[0] == 0):
         raise RuntimeError(
-            "NYX | No Prometheus weights reached the GPU. Check the GPU backend, free VRAM "
+            "NYX | No GGUF weights reached the GPU. Check the GPU backend, free VRAM "
             "or shorten the context. CPU-only load stopped."
         )
     layers = f"{counts[0]}/{counts[1]}" if counts else "unknown"
     if gpu is None:
-        return f"NYX | Prometheus GPU layers {layers}. Weight sizes unavailable. Check llama-server logs."
-    return (f"NYX | Prometheus GPU weights {gpu:.0f} MiB, host weights "
+        return f"NYX | GGUF GPU layers {layers}. Weight sizes unavailable. Check llama-server logs."
+    return (f"NYX | GGUF GPU weights {gpu:.0f} MiB, host weights "
             f"{placement['host_mib']:.0f} MiB, GPU layers {layers}")

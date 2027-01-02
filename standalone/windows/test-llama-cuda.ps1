@@ -36,6 +36,23 @@ try {
         $library = Join-Path (Split-Path $path) "cublasLt64_$major.dll"
         if ([IO.File]::ReadAllText($library) -ne "cuda$major") { throw 'Mismatched CUDA DLL' }
     }
+    $cfg = '{"portableLlama":true,"llamaBackend":"CUDA"}' | ConvertFrom-Json
+    foreach ($variant in 'cu126','cu128') {
+        $expected = if ($variant -eq 'cu126') { 'llamaCuda12' } else { 'llamaCuda13' }
+        $path = Initialize-NyxGguf $cfg 'Default' $variant
+        if ($path -ne (Get-NyxToolPath $expected)) { throw 'Saved CUDA engine ignored' }
+    }
+    if ((Get-NyxSessionBackend $cfg 'Vulkan') -ne 'Vulkan') { throw 'Session override lost' }
+    if ((Get-NyxSessionBackend $cfg) -ne 'CUDA') { throw 'Saved preference overwritten' }
+    $cfg.llamaBackend = 'Vulkan'
+    if ((Get-NyxSessionBackend $cfg) -ne 'Vulkan') { throw 'Vulkan choice lost' }
+    if ((Get-NyxSessionBackend $cfg 'CUDA') -ne 'CUDA') { throw 'One-session CUDA not selected' }
+    $old = '{"portableLlama":true}' | ConvertFrom-Json
+    if ((Get-NyxSessionBackend $old) -ne 'Default') { throw 'Old installation changed' }
+    $cfg.llamaBackend = 'broken'
+    $refused = $false
+    try { Get-NyxSessionBackend $cfg } catch { $refused = $true }
+    if (!$refused) { throw 'Invalid engine silently accepted' }
     $script:LocalCuda = $true
     if ((Get-NyxLlamaCuda 'cu128' 'existing.exe') -ne 'existing.exe') { throw 'Local CUDA not reused' }
     Write-Host 'NYX | CUDA runtime resolution passed.'

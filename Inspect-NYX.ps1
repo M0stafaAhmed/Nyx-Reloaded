@@ -8,7 +8,8 @@ $Methods = 'D:\NYX\library\AI\AI-Thinking'
 $Python = & uv python find --managed-python 3.12
 if ($LASTEXITCODE -ne 0 -or !$Python) { throw 'Install managed Python 3.12 with uv first.' }
 & (Join-Path $PSScriptRoot 'Backup-NYX.ps1') -Action Plan
-foreach ($Path in @('D:\NYX\models\Prometheus.gguf', 'D:\NYX\runtime\llama.cpp\llama-server.exe')) {
+Write-Host 'NYX | Place your .gguf files in D:\NYX\models'
+foreach ($Path in @('D:\NYX\runtime\llama.cpp\llama-server.exe')) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing $Path" }
 }
 & git --no-optional-locks -C $Methods cat-file -e '59754cc741c754d0399803a213f18ca08e26ac1f^{commit}'

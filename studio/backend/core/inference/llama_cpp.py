@@ -46497,7 +46497,7 @@ class LlamaCppBackend:
         _nyx_cuda = nyx_cuda.managed(intent)
         if _nyx_cuda:
             intent = nyx_cuda.auto_intent(intent)
-            logger.info("NYX | Prometheus Auto, maximum GPU budget with runtime headroom")
+            logger.info("NYX | Local GGUF Auto, maximum GPU budget with runtime headroom")
         _load_entry_epoch = self._unload_epoch
         self._restart_guard_intent = intent
         download_cancel_event = (

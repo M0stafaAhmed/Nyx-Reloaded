@@ -318,8 +318,9 @@ class PrivateSync(unittest.TestCase):
         installed.mkdir(parents=True)
         config = installed / "install.json"
         self.enterContext(patch.multiple(install, BASE=installed, CONFIG=config))
-        self.enterContext(patch("sys.argv", ["install.py", "--port", "8899", "--github-release", "latest"]))
-        self.enterContext(patch.object(install, "folder", return_value=self.dest))
+        self.enterContext(patch("sys.argv", ["install.py", "--port", "8899", "--github-release", "latest",
+                                            "--data-root", str(self.dest)]))
+        self.enterContext(patch.object(install, "default_data_root", side_effect=AssertionError("live data root")))
         self.enterContext(patch.object(install, "setup_data", return_value={"root": str(self.dest)}))
         self.enterContext(patch.object(install, "check_port", return_value=8899))
         self.enterContext(patch.object(install.build, "main", side_effect=[InterruptedError, None, None]))

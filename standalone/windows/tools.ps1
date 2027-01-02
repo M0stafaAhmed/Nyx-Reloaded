@@ -178,8 +178,11 @@ function Get-NyxLlamaCuda([string]$Variant, [string]$Existing) {
         if (!$missing.Count) { $source = $candidate; break }
     }
     if (!$source) {
+        Write-Host "NYX | Missing GGUF runtime libraries. Downloading CUDA $major DLLs."
         Install-NyxTool $runtime
         $source = Split-Path (Get-NyxToolPath $runtime)
+    } else {
+        Write-Host "NYX | Reusing CUDA $major DLLs from $source"
     }
     # Keep DLLs next to this versioned server so Studio and its discovery subprocesses agree.
     foreach ($dll in $dlls) {
@@ -200,4 +203,35 @@ function Get-NyxLlamaCuda([string]$Variant, [string]$Existing) {
         throw "llama.cpp CUDA $major cannot see an NVIDIA GPU. Check the driver and CUDA DLLs. No CPU fallback."
     }
     return $server
+}
+
+function Get-NyxSessionBackend($Config, [string]$Requested = 'Default') {
+    if ($Requested -in @('CUDA','Vulkan')) { return $Requested }
+    if ($Requested -ne 'Default') { throw "Unknown GGUF backend: $Requested" }
+    if ($Config.PSObject.Properties['llamaBackend']) {
+        if ($Config.llamaBackend -notin @('CUDA','Vulkan')) { throw 'Invalid saved GGUF engine.' }
+        return $Config.llamaBackend
+    }
+    # Older installations keep their original configured server.
+    return 'Default'
+}
+
+function Initialize-NyxGguf($Config, [string]$Backend, [string]$Variant) {
+    $selected = Get-NyxSessionBackend $Config $Backend
+    $existing = if (!$Config.portableLlama) { Join-Path $Config.root 'runtime\llama.cpp\llama-server.exe' }
+    if ($selected -eq 'CUDA') {
+        Write-Host 'NYX | GGUF engine: NVIDIA CUDA. Checking llama.cpp independently of PyTorch.'
+        try {
+            return Get-NyxLlamaCuda $Variant $existing
+        } catch {
+            throw "GGUF CUDA setup failed. No automatic fallback. Retry Start-NYX.ps1 or choose -Backend Vulkan for one session. $($_.Exception.Message)"
+        }
+    }
+    if ($selected -eq 'Default' -and $existing) {
+        Write-Host "NYX | Keeping the configured local GGUF server: $existing"
+        return $existing
+    }
+    Write-Host 'NYX | GGUF engine: Vulkan. Decision continues to use PyTorch CUDA.'
+    Install-NyxTool 'llama'
+    return Get-NyxToolPath 'llama'
 }

@@ -3,7 +3,7 @@ param(
     [string]$Destination,
     [string]$Checkpoint,
     [string]$Library = 'D:\NYX\library\AI\AI-Thinking',
-    [string]$Model = 'D:\NYX\models\Prometheus.gguf',
+    [string]$Model,
     [switch]$SkipGGUF
 )
 $ErrorActionPreference = 'Stop'
@@ -33,6 +33,16 @@ if (!$Checkpoint) {
 if (!$Checkpoint) { throw 'No checkpoint selected.' }
 $pack = @('-I','-B', (Join-Path $PSScriptRoot 'standalone\private_pack.py'),
           $Destination, '--library', $Library, '--checkpoint', $Checkpoint)
+if (!$SkipGGUF -and !$Model) {
+    $config = Join-Path $PSScriptRoot '.nyx\install.json'
+    $root = if (Test-Path -LiteralPath $config -PathType Leaf) {
+        (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json).root
+    } else { 'D:\NYX' }
+    $folder = Join-Path $root 'models'
+    Write-Host "NYX | Local .gguf models: $folder"
+    $Model = (Read-Host 'Full path to the .gguf file to include [Enter to skip]').Trim('"')
+    if (!$Model) { $SkipGGUF = $true }
+}
 if (!$SkipGGUF) { $pack += @('--gguf', $Model) }
 & $python @pack
 if ($LASTEXITCODE -ne 0) { throw 'Private transfer failed.' }

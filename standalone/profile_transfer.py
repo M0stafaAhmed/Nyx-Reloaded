@@ -155,10 +155,13 @@ def localize(tables, root):
                                   ("/assets/datasets/uploads/", root / "data/nyx/assets/datasets/uploads"),
                                   ("/decision/models/", root / "decision/models"),
                                   ("/decision/datasets/", root / "decision/datasets"),
-                                  ("/models/prometheus.gguf", root / "models/Prometheus.gguf")):
+                                  ("/models/", root / "models")):
                 before, found, tail = clean_path.partition(segment)
                 if found and before.endswith(("/nyx", "/data/studio", "/data/nyx", "/.unsloth/studio")):
                     suffix = path[len(before) + len(segment):]
+                    if segment == "/models/" and (not suffix.casefold().endswith(".gguf")
+                                                  or "/" in suffix or ":" in suffix):
+                        return value
                     if not suffix:
                         return str(dest)
                     if not suffix.startswith("/") and ".." not in suffix and ":" not in suffix:

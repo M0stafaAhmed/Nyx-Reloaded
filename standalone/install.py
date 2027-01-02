@@ -69,10 +69,22 @@ def copy_verified(source, target):
         raise ValueError(f"Copy verification failed: {source.name}")
 
 
-def import_gguf(source, models):
+def gguf_files(models):
+    if not direct(models).is_dir():
+        return []
+    return sorted((direct(p) for p in models.iterdir()
+                   if p.suffix.casefold() == ".gguf" and direct(p).is_file()),
+                  key=lambda p: p.name.casefold())
+
+
+def verify_gguf(source):
     with direct(source).open("rb") as file:
-        if source.suffix.lower() != ".gguf" or file.read(4) != b"GGUF":
-            raise ValueError("Expected a GGUF model file")
+        if source.suffix.casefold() != ".gguf" or file.read(4) != b"GGUF":
+            raise ValueError(f"Invalid GGUF file: {source}")
+
+
+def import_gguf(source, models):
+    verify_gguf(source)
     target = direct(models / source.name)
     if target.exists():
         copy_verified(source, target)
@@ -169,7 +181,7 @@ def setup_data(root, previous):
                 raise ValueError("Invalid private transfer folder")
             if not library.exists():
                 import_library(direct(pack / "AI-Thinking"), library)
-            for item in pack.glob("*.gguf"):
+            for item in gguf_files(pack):
                 import_gguf(item, models)
     if library.exists():
         library_at(library)
@@ -177,13 +189,15 @@ def setup_data(root, previous):
         source = folder("Private AI-Thinking folder with .git [Enter to defer]: ")
         if source:
             import_library(source, library)
-    model = models / "Prometheus.gguf"
-    if model.is_file():
+    available = gguf_files(models)
+    for model in available:
         import_gguf(model, models)
-    elif not any(models.glob("*.gguf")):
-        source = folder("Path to a trusted .gguf file [Enter to add later]: ")
-        if source:
-            print("NYX | Copying and verifying", import_gguf(source, models))
+    if not available:
+        print(f"NYX | Put your .gguf model in {models} and select it in NYX. Any filename works.")
+        if not previous.get("backup_tag"):
+            source = folder("Optional .gguf file to copy now [Enter to add later]: ")
+            if source:
+                print("NYX | Copying and verifying", import_gguf(source, models))
     checkpoint = previous.get("checkpoint")
     if checkpoint:
         if Path(checkpoint).name != checkpoint or checkpoint.startswith(".") or not library.exists():
@@ -209,6 +223,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int)
+    parser.add_argument("--backend", choices=("CUDA", "Vulkan"))
     parser.add_argument("--github-release")
     parser.add_argument("--public-data", action="store_true")
     parser.add_argument("--mode", choices=("auto", "migrate", "fresh", "manual", "github"), default="auto")
@@ -241,6 +256,12 @@ def main():
         raise ValueError("Another setup is active. Finish it before retrying.") from exc
 
 
+def default_data_root():
+    if ROOT.parent.name.casefold() == "source" and ROOT.name.casefold() == "nyx-windows":
+        return ROOT.parent.parent
+    return Path("D:/NYX") if Path("D:/").is_dir() else Path.home() / "NYX"
+
+
 def configure(args, mode, previous):
     from standalone import local_setup
 
@@ -251,19 +272,39 @@ def configure(args, mode, previous):
         if mode == "auto":
             mode = "manual"
     else:
-        default = Path("D:/NYX") if Path("D:/").is_dir() else Path.home() / "NYX"
-        root = args.data_root or folder(f"NYX data folder [{default}]: ") or default
+        root = args.data_root or default_data_root()
     local_setup.check_root(root)
     print(f"NYX | Data location: {root}")
+    print(f"NYX | Put your .gguf files directly in {root / 'models'}. Choose the model in NYX.")
+    port = args.port if args.port is not None else previous.get("port", 8899)
+    backend = args.backend or previous.get("llamaBackend") or ("Default" if previous else "CUDA")
+    if backend not in {"Default", "CUDA", "Vulkan"}:
+        raise ValueError("Unknown saved GGUF backend. Check the NYX installation settings.")
+    guided = mode == "auto" and not args.source_root
+    if guided:
+        if local_setup.direct(root / local_setup.MARKER).is_file():
+            print("NYX | Found an interrupted copy. Checking the saved selection.")
+            mode = "migrate"
+        else:
+            mode, port, backend = local_setup.welcome(root, port, backend)
+    print(f"NYX | GGUF engine: {backend}. Decision: PyTorch CUDA. Local port: {port}.", flush=True)
+    if backend == "CUDA":
+        print("NYX | The GGUF server will check NVIDIA devices separately. No automatic switch to Vulkan.")
+    if not args.plan:
+        try:
+            port = check_port(port)
+        except OSError:
+            if not guided:
+                raise
+            print(f"NYX | Port {port} is busy. Stop the old server or choose another port.")
+            port = ask_port(port)
     mode, source = local_setup.select(root, mode, args.source_root, args.search_root)
     if mode != "migrate" and (root / local_setup.MARKER).exists():
         raise ValueError("A local copy is incomplete. Resume that copy or choose an empty destination.")
-    if not args.plan:
-        port = check_port(args.port) if args.port is not None else ask_port(previous.get("port", 8899))
     receipt = {}
     seed = None
     if mode == "migrate":
-        settings, seed = local_setup.prepare(root, source, receipt, preview=args.plan)
+        settings, seed = local_setup.prepare(root, source, receipt, preview=args.plan, guided=guided)
         if args.plan:
             print("NYX | Preview complete. No data copied and no application built.")
             return
@@ -290,13 +331,17 @@ def configure(args, mode, previous):
         settings = setup_data(root, previous)
     else:
         settings = setup_data(root, previous)
+    if backend != "Default":
+        settings["llamaBackend"] = backend
     if "backup_tag" in previous:
         settings["backup_tag"] = previous["backup_tag"]
     os.environ.setdefault("GOMAXPROCS", "2")
     os.environ.setdefault("GOMEMLIMIT", "2600MiB")
     os.environ.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
+    print("NYX | Building the interface, Python package and isolated Decision environment.", flush=True)
     build.main(installer=True, seed=seed, reuse_minor=receipt.get("reuse_minor"))
     if "profile" in receipt:
+        print("NYX | Importing supported history and settings into the new profile.", flush=True)
         python = build.cuda_python() if os.name == "nt" else build.PYTHON
         subprocess.run([python, "-I", "-B", ROOT / "standalone/profile_transfer.py",
                         root, receipt["profile"]], cwd=ROOT, check=True)
@@ -304,6 +349,7 @@ def configure(args, mode, previous):
     with tempfile.NamedTemporaryFile(mode="w", dir=BASE, delete=False, encoding="utf8") as tmp:
         json.dump(dict(port=port, **settings), tmp, indent=2)
     Path(tmp.name).replace(CONFIG)
+    print(f"NYX | Saved installation settings. GGUF engine: {backend}. Models: {root / 'models'}", flush=True)
     if mode == "migrate":
         direct(root / local_setup.MARKER).unlink()
     if "tag" in receipt:

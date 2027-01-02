@@ -2,7 +2,8 @@
 param(
     [int]$Port, [switch]$NoStart, [switch]$FromGitHub, [switch]$PrivateBackup, [string]$Tag = 'latest',
     [ValidateSet('Auto','Fresh','Migrate','GitHub','Manual')][string]$Mode = 'Auto',
-    [string]$DataRoot, [string]$SourceRoot, [string]$SearchRoot, [switch]$Plan
+    [string]$DataRoot, [string]$SourceRoot, [string]$SearchRoot, [switch]$Plan,
+    [ValidateSet('CUDA','Vulkan')][string]$Backend
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -27,6 +28,7 @@ if (Test-Path -LiteralPath '.nyx') {
     }
 }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Write-Host 'NYX | Checking NVIDIA and private setup tools. Missing tools may download.'
 if ($Plan) {
     try { $env:NYX_CUDA_BUILD = Get-NyxCudaBuild -Detect }
     catch {
@@ -41,6 +43,10 @@ foreach ($name in $needed) { Install-NyxTool $name -SourceRoot $SourceRoot }
 Enable-NyxTools -Preview:$Plan
 $python = Initialize-NyxPython
 $setup = @('-I','-B','standalone/install.py','--mode',$Mode.ToLowerInvariant())
+if ($Backend) {
+    $engine = if ($Backend -eq 'CUDA') { 'CUDA' } else { 'Vulkan' }
+    $setup += @('--backend', $engine)
+}
 if ($DataRoot) { $setup += @('--data-root', $DataRoot) }
 if ($SourceRoot) { $setup += @('--source-root', $SourceRoot) }
 if ($SearchRoot) { $setup += @('--search-root', $SearchRoot) }
@@ -60,6 +66,13 @@ if ($FromGitHub -or $PrivateBackup -or $Mode -eq 'GitHub') {
 if ($LASTEXITCODE -ne 0) { throw 'NYX setup incomplete. Review the error and rerun the same launcher.' }
 if ($Plan) { return }
 $cfg = Get-Content -LiteralPath '.nyx/install.json' -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($cfg.portableLlama) { Install-NyxTool 'llama' }
+Write-Host "NYX | Put local .gguf models in $(Join-Path $cfg.root 'models') and choose a model in NYX."
 Write-Host "NYX | Configured for http://127.0.0.1:$($cfg.port)"
-if (!$NoStart) { & "$PSScriptRoot/Start-NYX.ps1" }
+Write-Host "NYX | Next time, run: & '$PSScriptRoot\Start-NYX.ps1'"
+if ($NoStart) {
+    $null = Initialize-NyxGguf $cfg 'Default' $env:NYX_CUDA_BUILD
+    Write-Host 'NYX | Setup complete. Server start skipped by request.'
+} else {
+    Write-Host 'NYX | Starting the saved GGUF engine. Keep this window open.'
+    & "$PSScriptRoot/Start-NYX.ps1"
+}

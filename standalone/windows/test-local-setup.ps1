@@ -1,7 +1,7 @@
 # Exercise the real Windows entry point without installing packages or needing a GPU.
 $ErrorActionPreference = 'Stop'
 $checkout = Split-Path (Split-Path $PSScriptRoot)
-foreach ($file in @('Restore-NYX.ps1', 'Install-NYX.ps1', 'standalone/windows/tools.ps1')) {
+foreach ($file in @('Restore-NYX.ps1', 'Start-NYX.ps1', 'Inspect-NYX.ps1', 'Export-NYX-Private.ps1', 'Install-NYX.ps1', 'standalone/windows/tools.ps1')) {
     $errorsFound = $null
     $tokens = $null
     $null = [System.Management.Automation.Language.Parser]::ParseFile(
@@ -17,7 +17,7 @@ $previous = Get-Location
 try {
     [void][IO.Directory]::CreateDirectory($windows)
     [void][IO.Directory]::CreateDirectory((Join-Path $source 'models'))
-    $gguf = Join-Path $source 'models/Prometheus.gguf'
+    $gguf = Join-Path $source 'models/Model Q4.GGUF'
     [IO.File]::WriteAllText($gguf, 'GGUF-test')
     Copy-Item -LiteralPath (Join-Path $checkout 'Install-NYX.ps1') -Destination $app
     foreach ($folder in @('standalone','native_r4','r2')) {
@@ -34,11 +34,16 @@ function Enable-NyxTools([switch]$Preview) {}
 function Initialize-NyxPython { return (Get-Command python -CommandType Application | Select-Object -First 1).Source }
 '@ | Set-Content -LiteralPath (Join-Path $windows 'tools.ps1') -Encoding ASCII
     $result = & (Join-Path $app 'Install-NYX.ps1') -SourceRoot $source -DataRoot $target -Plan
-    if (($result -join ' ') -notmatch 'Preview complete' -or ($result -join ' ') -notmatch 'Prometheus: copy') {
+    if (($result -join ' ') -notmatch 'Preview complete' -or ($result -join ' ') -notmatch 'GGUF files to copy: 1') {
         throw "Missing migration preview: $result"
     }
     if ((Test-Path -LiteralPath (Join-Path $target 'models')) -or [IO.File]::ReadAllText($gguf) -ne 'GGUF-test') {
         throw 'Preview modified data.'
+    }
+    $discovery = & (Join-Path $app 'Install-NYX.ps1') -SearchRoot $tmp -Plan -Backend Vulkan
+    if (($discovery -join ' ') -notmatch 'GGUF engine: Vulkan' -or
+        !($discovery -join ' ').Contains($target) -or !($discovery -join ' ').Contains($source)) {
+        throw "Discovery or backend forwarding failed: $discovery"
     }
     Write-Host 'PASS PowerShell setup argument forwarding and isolated preview'
 } finally {

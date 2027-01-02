@@ -401,7 +401,7 @@ def main():
         for label, run in RUNS.items():
             print(f"NYX | {label}: {run}")
         print("NYX | Default checkpoint (saved settings take precedence):", args.checkpoint)
-        print("NYX | Manual copy only: Prometheus.gguf. No GGUF or legacy checkpoints uploaded.")
+        print("NYX | Put your .gguf files in the destination models folder. No GGUF or legacy checkpoints uploaded.")
         print(f"NYX | Private sync v2: {len(files)} files, "
               f"{sum(p.stat().st_size for p in files.values())/1024**3:.2f} GiB")
         if args.plan:

@@ -6,6 +6,10 @@ on:
       - '.github/workflows/nyx-windows-setup.yml'
       - 'Restore-NYX.ps1'
       - 'Install-NYX.ps1'
+      - 'Start-NYX.ps1'
+      - 'standalone/launch.py'
+      - 'standalone/profile_transfer.py'
+      - 'standalone/test_profile_transfer.py'
       - 'standalone/windows/**'
       - 'standalone/discovery.py'
       - 'standalone/local_setup.py'
@@ -15,6 +19,7 @@ on:
       - 'standalone/test_cuda.py'
       - 'standalone/test_runtime_python.py'
       - 'standalone/test_local_setup.py'
+      - 'standalone/test_github_sync.py'
       - 'standalone/test_legacy_cache.py'
 permissions:
   contents: read
@@ -40,7 +45,13 @@ jobs:
       - name: Test Windows PowerShell entry point
         shell: powershell
         run: .\standalone\windows\test-local-setup.ps1
+      - name: Check saved engine, session overrides and CUDA dependency lookup
+        shell: powershell
+        run: .\standalone\windows\test-llama-cuda.ps1
       - name: Test file discovery, safe copying, profiles and package reuse
-        run: python -B -m unittest -v standalone.test_local_setup standalone.test_legacy_cache standalone.test_profile_transfer standalone.test_runtime_python standalone.test_cuda
+        run: python -B -m unittest -v standalone.test_local_setup standalone.test_github_sync standalone.test_legacy_cache standalone.test_profile_transfer standalone.test_runtime_python standalone.test_cuda
       - name: Test a managed 3.13 CUDA environment from a 3.12 installer
         run: python -B -m standalone.windows.check_runtime_python
+      - name: Run the real Windows bootstrap and repeat the file discovery preview
+        shell: powershell
+        run: .\standalone\windows\test-bootstrap.ps1

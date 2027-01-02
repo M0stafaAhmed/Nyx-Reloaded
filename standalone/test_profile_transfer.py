@@ -74,12 +74,12 @@ class ProfileTest(unittest.TestCase):
     def test_rebase_profile_paths_without_rewriting_messages(self):
         old = r"D:\NYX\data\studio\outputs\B1K"
         tables = {"training_runs": [{"output_dir":old}], "chat_messages":[{"content_json":old}],
-                  "app_settings": [{"value_json":json.dumps({"id": r"D:\NYX\models\Prometheus.gguf"})}]}
+                  "app_settings": [{"value_json":json.dumps({"id": r"D:\NYX\models\Local 7B.GGUF"})}]}
         profile.localize(tables, self.base)
         self.assertEqual(tables["training_runs"][0]["output_dir"], str(self.base/"data/nyx/outputs/B1K"))
         self.assertEqual(tables["chat_messages"][0]["content_json"], old)
         self.assertEqual(json.loads(tables["app_settings"][0]["value_json"])["id"],
-                         str(self.base/"models/Prometheus.gguf"))
+                         str(self.base/"models/Local 7B.GGUF"))
 
     def test_conflicting_write_fails(self):
         with patch.object(profile, "state", side_effect=[profile.state(self.folder), {}]):

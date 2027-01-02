@@ -12,16 +12,13 @@ $ConfigPath = Join-Path $PSScriptRoot '.nyx\install.json'
 $Llama = 'D:\NYX\runtime\llama.cpp\llama-server.exe'
 $Installed = $false
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.nyx\.nyx-installer')) {
-    if (!(Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw 'Finish Install-NYX.cmd first.' }
+    if (!(Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw 'Finish Install-NYX.ps1 first.' }
     . "$PSScriptRoot/standalone/windows/tools.ps1"
     Enable-NyxTools
     $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if (!$PSBoundParameters.ContainsKey('Port')) { $Port = $cfg.port }
     if (!$Restored -and !$Plain) {
         $Installed = $true
-        $Llama = if ($cfg.portableLlama) { Get-NyxToolPath 'llama' } else {
-            Join-Path $cfg.root 'runtime\llama.cpp\llama-server.exe'
-        }
         if (!$PSBoundParameters.ContainsKey('Library')) {
             $Library = Join-Path $cfg.root 'library\AI\AI-Thinking'
         }
@@ -32,7 +29,7 @@ if (!$Installed -and ($Backend -ne 'Default' -or $MaxVRAM)) {
 }
 $Python = Join-Path $PSScriptRoot '.nyx\venv\Scripts\python.exe'
 if (!(Test-Path -LiteralPath $Python -PathType Leaf)) {
-    throw 'Run Install-NYX.cmd or build NYX first.'
+    throw 'Run Install-NYX.ps1 or build NYX first.'
 }
 if ($Port -eq 8888 -or $Port -lt 1024 -or $Port -gt 65535) { throw 'Use 8899 for verification.' }
 $Busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
@@ -68,23 +65,18 @@ if (Test-Path -LiteralPath $Ready -PathType Leaf) {
 $ModeArgs = @('--plain')
 if (!$Plain) {
     if ($Installed -and !$cfg.checkpoint) {
-        Write-Host 'NYX | Setup mode. Guided chat is OFF. Rerun Install-NYX.cmd to add your data.'
+        Write-Host 'NYX | Setup mode. Guided chat is OFF. Run Install-NYX.ps1 -Mode Manual to add Decision data.'
     } else {
         $ModeArgs = @('--library', $Library)
     }
-    if ($Backend -ne 'Default') {
+    if ($Installed) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        if ($Backend -eq 'CUDA') {
-            $existing = if (!$cfg.portableLlama) { $Llama }
-            $Llama = Get-NyxLlamaCuda $env:NYX_CUDA_BUILD $existing
-        } else {
-            Install-NyxTool 'llama'
-            $Llama = Get-NyxToolPath 'llama'
-        }
+        Write-Host "NYX | Put .gguf models in $(Join-Path $cfg.root 'models') and select one in NYX."
+        $Llama = Initialize-NyxGguf $cfg $Backend $env:NYX_CUDA_BUILD
     }
     if ($MaxVRAM) {
-        Write-Host 'NYX | Prometheus only: maximum GPU budget and automatic host overflow for this session.'
-        $ModeArgs += '--prometheus-max-vram'
+        Write-Host 'NYX | Local GGUF models: maximum GPU budget and automatic host overflow for this session.'
+        $ModeArgs += '--gguf-max-vram'
     }
     $ModeArgs += @('--llama-server', $Llama)
     if ($Installed) {

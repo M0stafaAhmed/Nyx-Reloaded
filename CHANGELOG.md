@@ -1,5 +1,22 @@
 # NYX changelog
 
+## 2027-01-02 — Guided Windows setup and saved GGUF engine
+
+### Changed
+
+- Choose a local copy, fresh install, published backup or manual import from one PowerShell installer. The copy wizard shows its checks before confirmation.
+- New installs start GGUF models with CUDA by default. You can save Vulkan instead. Existing installations keep their configured server.
+- Setup prints the models folder and accepts any GGUF filename. Choose files by number when several are available.
+
+### Fixed
+
+- A clean preview checkout can pick up new installer changes on main without downloading the repository again.
+- The optional MaxVRAM setting now covers GGUF files in the local models folder regardless of name.
+
+### Before updating
+
+- Stop old servers and training before copying. Keep the old folder until you verify the new installation.
+
 ## 2027-01-02 — Recognize Windows managed Python versions
 
 ### Fixed
