@@ -27,6 +27,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
 import { InferenceEnginesSection } from "@/features/model-picker/components/inference-engines";
+import { useNyxUpdates } from "@/hooks/use-nyx-updates";
 import { NyxUpdateControl } from "../components/nyx-update-control";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { StandaloneEnvironmentSection } from "./resources-tab";
@@ -71,6 +72,8 @@ function aboutGpuMemoryText(
 }
 
 export function AboutTab() {
+  const branch = useNyxUpdates((state) => state.status?.channel);
+  const repo = "https://github.com/M0stafaAhmed/Nyx-Reloaded";
   const t = useT();
   const hw = useHardwareInfo();
   const systemInfo = useSystemInfo();
@@ -154,7 +157,7 @@ export function AboutTab() {
               Unsloth Studio
             </a>{" "}with integrated Decision training and guided chat.
           </p>
-          <a className="text-xs underline" href="https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main" target="_blank" rel="noopener noreferrer">
+          <a className="text-xs underline" href={branch ? repo + "/tree/" + branch : repo} target="_blank" rel="noopener noreferrer">
             NYX source code
           </a>
         </div>
@@ -232,7 +235,7 @@ export function AboutTab() {
         </SettingsRow>
         <SettingsRow label={t("settings.about.releaseNotes")}>
           <a
-            href="https://github.com/M0stafaAhmed/Nyx-Reloaded/commits/consolidation/standalone/"
+            href={branch ? repo + "/commits/" + branch : repo + "/commits"}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"

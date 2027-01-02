@@ -1,9 +1,9 @@
 # One-time, in-place adoption of an extracted NYX Windows source tree.
 # Run from the installation folder, with NYX and training stopped.
 [CmdletBinding()]
-param([string]$Folder = (Get-Location).Path)
+param([string]$Folder = (Get-Location).Path, [ValidateSet('main','development')][string]$Channel)
 $ErrorActionPreference = 'Stop'
-$branch = 'main'
+$branch = if ($Channel) { $Channel.ToLowerInvariant() } else { 'main' }
 $legacy = 'consolidation/standalone'
 $url = 'https://github.com/M0stafaAhmed/Nyx-Reloaded.git'
 $before = '74be2295d8c20001e3b5f1a4c3c8a0446cd8661c'
@@ -39,6 +39,7 @@ try {
     if (Test-Path -LiteralPath $dest) {
         # Existing checkouts and worktrees keep their metadata and index.
         $current = Invoke-NyxGit branch --show-current
+        if (!$Channel -and $current -ceq 'development') { $branch = $current }
         if ($current -cnotin @($branch, $legacy) -or
             (Invoke-NyxGit remote get-url origin) -notin @($url, $url.Substring(0,$url.Length-4), 'git@github.com:M0stafaAhmed/Nyx-Reloaded.git')) {
             throw 'Different origin or branch. Existing repository preserved.'
@@ -46,22 +47,23 @@ try {
         if (Invoke-NyxGit status --porcelain=v1 --untracked-files=no) {
             throw 'Local tracked edits found. Existing checkout preserved.'
         }
-        $spec = 'refs/heads/main:refs/remotes/origin/main'
+        $spec = "refs/heads/${branch}:refs/remotes/origin/$branch"
+        $tracking = "origin/$branch"
         $specs = @(Invoke-NyxGit config --get-all remote.origin.fetch)
-        if (!($specs -match '^\+?refs/heads/(main|\*):refs/remotes/origin/\1$')) {
-            Invoke-NyxGit remote set-branches --add origin main
+        if (!$specs.Where({ $_.TrimStart('+') -cin @($spec, 'refs/heads/*:refs/remotes/origin/*') })) {
+            Invoke-NyxGit remote set-branches --add origin $branch
         }
         Invoke-NyxGit fetch --no-tags origin $spec
-        Invoke-NyxGit merge-base --is-ancestor HEAD origin/main
+        Invoke-NyxGit merge-base --is-ancestor HEAD $tracking
         if ($current -ceq $legacy) {
-            if (Invoke-NyxGit branch --list main) {
-                Invoke-NyxGit merge-base --is-ancestor main origin/main
-                Invoke-NyxGit checkout --no-overwrite-ignore main
+            if (Invoke-NyxGit branch --list $branch) {
+                Invoke-NyxGit merge-base --is-ancestor $branch $tracking
+                Invoke-NyxGit checkout --no-overwrite-ignore $branch
             } else {
-                Invoke-NyxGit checkout --no-overwrite-ignore -b main origin/main
+                Invoke-NyxGit checkout --no-overwrite-ignore -b $branch $tracking
             }
         }
-        Invoke-NyxGit merge --ff-only --no-overwrite-ignore origin/main
+        Invoke-NyxGit merge --ff-only --no-overwrite-ignore $tracking
         Invoke-NyxGit branch "--set-upstream-to=origin/$branch" $branch
     } else {
         $parent = (Get-Item -LiteralPath $root).Parent

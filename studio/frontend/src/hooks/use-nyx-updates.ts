@@ -5,6 +5,7 @@ import { create } from "zustand";
 
 type Action = "check" | "queue" | "rollback" | "cancel";
 type Status = {
+  channel: "main" | "development";
   current: string;
   latest: string | null;
   checked: string | null;

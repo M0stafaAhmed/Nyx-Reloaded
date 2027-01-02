@@ -1,0 +1,11 @@
+{
+  "context": 8192,
+  "max_tokens": 1024,
+  "repeats": 3,
+  "sampling": {"temperature": 0.0, "seed": 42},
+  "cases": [
+    {"label": "direct", "prompt": "Reply with just the word READY", "route": "direct", "answer": "READY"},
+    {"label": "specialist", "prompt": "Analyze a regression in the p95 latency of an API. From 100 sorted measurements, the first 94 are 40 ms and the last 6 are 90 ms. Compute the nearest-rank p95. Return only the integer number of milliseconds.", "route": "selected", "answer": "90"},
+    {"label": "unicode", "prompt": "اكتب كلمة Cairo فقط بدون أي علامات إضافية", "answer": "Cairo"}
+  ]
+}

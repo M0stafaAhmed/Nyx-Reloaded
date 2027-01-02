@@ -1,4 +1,4 @@
-"""NYX Windows updates. Only a local installed checkout and this repository's main."""
+"""NYX Windows updates. Follow the installed checkout's supported branch."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -10,8 +10,7 @@ import tempfile
 import time
 
 REMOTE = "https://github.com/M0stafaAhmed/Nyx-Reloaded.git"
-MAIN = "refs/heads/main"
-TRACKING = "refs/remotes/origin/main"
+CHANNELS = ("main", "development")
 SHA = re.compile(r"[0-9a-f]{40}")
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = "studio/frontend"
@@ -93,6 +92,22 @@ class Channel:
         self.guard = self.state / "update.lock"
         self.dist = self.root / FRONTEND / "dist"
         self.cache = None
+        self.branch = None
+
+    def branch_ref(self):
+        ref = self.git("symbolic-ref", "-q", "HEAD")
+        require(ref in {"refs/heads/" + name for name in CHANNELS},
+                "Unsupported NYX branch. Switch to development or main first.")
+        name = ref.removeprefix("refs/heads/")
+        require(self.branch in (None, name), "Update channel changed. Restart NYX.")
+        self.branch = name
+        return ref
+
+    def check_job(self, job):
+        self.branch_ref()
+        # Jobs written before channel support were exclusively for stable.
+        require(job.get("channel", "main") == self.branch,
+                "Update belongs to a different channel. Return to its branch first.")
 
     def git(self, *args, timeout=60, stdout=subprocess.PIPE):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
@@ -119,7 +134,7 @@ class Channel:
         meta = self.root / ".git"
         require(meta.is_dir() and meta.resolve() == meta,
                 "This folder needs a NYX Git checkout. ZIP installations have no tracked revision.")
-        require(self.git("symbolic-ref", "-q", "HEAD") == MAIN, "Switch the checkout to main first.")
+        self.branch_ref()
         require(self.git("remote", "get-url", "origin") in (REMOTE, REMOTE.removesuffix(".git"))
                 and self.git("ls-remote", "--get-url", REMOTE) == REMOTE,
                 "The checkout must point to M0stafaAhmed/Nyx-Reloaded on GitHub.")
@@ -133,9 +148,10 @@ class Channel:
         return self.head()
 
     def remote(self):
-        row = self.git("ls-remote", "--exit-code", "--refs", REMOTE, MAIN, timeout=22)
+        expected = self.branch_ref()
+        row = self.git("ls-remote", "--exit-code", "--refs", REMOTE, expected, timeout=22)
         sha, _, branch = row.partition("\t")
-        require(branch == MAIN, "GitHub did not return the NYX main branch.")
+        require(branch == expected, "GitHub returned the wrong NYX branch.")
         return revision(sha)
 
     def plan(self, before, after, rollback=False):
@@ -161,14 +177,18 @@ class Channel:
             if name:
                 require(not os.path.lexists(self.root / name), "A new file conflicts with a local file.")
         rebuild = any(n.startswith(FRONTEND + "/") for n in names)
-        return dict(before=before, target=after, rollback=rollback, frontend=rebuild)
+        return dict(channel=self.branch, before=before, target=after, rollback=rollback, frontend=rebuild)
 
     def status(self, refresh=False):
         with exclusive(self.guard):
             current = self.local()
             last = read(self.result)
             pending = read(self.pending)
-            data = dict(current=current, latest=None, checked=None, pending=pending, last=last,
+            if pending:
+                self.check_job(pending)
+            if last and last.get("channel", "main") != self.branch:
+                last = None
+            data = dict(channel=self.branch, current=current, latest=None, checked=None, pending=pending, last=last,
                         previous=last.get("previous") if last and last.get("current") == current else None)
             if pending:
                 return data
@@ -186,14 +206,17 @@ class Channel:
             require(self.local(clean=True) == revision(current), "Checkout changed. Check again.")
             if rollback:
                 last = read(self.result)
-                require(last and last.get("current") == current and last.get("previous") == target
+                require(last and last.get("channel", "main") == self.branch and last.get("current") == current and last.get("previous") == target
                         and self.git("rev-parse", "refs/nyx/previous") == target,
                         "The saved previous revision has changed.")
             else:
-                require(self.remote() == revision(target), "GitHub main changed. Check again.")
-                self.git("fetch", "--no-recurse-submodules", "--no-tags", REMOTE, MAIN + ":" + TRACKING,
+                require(self.remote() == revision(target), f"GitHub {self.branch} changed. Check again.")
+                ref = self.branch_ref()
+                tracking = "refs/remotes/origin/" + self.branch
+                self.git("fetch", "--no-recurse-submodules", "--no-tags", REMOTE, ref + ":" + tracking,
                          timeout=180)
-                require(self.git("rev-parse", TRACKING) == target, "GitHub main moved. Check again.")
+                require(self.git("rev-parse", tracking) == target, f"GitHub {self.branch} moved. Check again.")
+            require(self.local(clean=True) == current, "Checkout changed during download.")
             job = self.plan(current, target, rollback)
             self.git("update-ref", "refs/nyx/pending", target)
             save(self.pending, job)
@@ -205,5 +228,6 @@ class Channel:
             job = read(self.pending)
             require(job and job["before"] == current and job["target"] == target and not self.journal.exists(),
                     "This update is no longer pending.")
+            self.check_job(job)
             self.pending.unlink()
             self.git("update-ref", "-d", "refs/nyx/pending", revision(target))

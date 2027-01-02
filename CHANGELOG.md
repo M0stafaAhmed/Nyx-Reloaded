@@ -1,5 +1,16 @@
 # NYX changelog
 
+## 2027-01-02 — Local regression checks and separate preview updates
+
+### Added
+
+- Run Test-NYX.ps1 in a development checkout for local regression checks. Live Windows and GPU checks require a configured installation.
+- Use the development channel for preview installations. The updater follows the installed branch and checks the channel on pending updates, recovery and rollback.
+
+### Before updating
+
+- Keep a separate development checkout and data folder. Finish pending updates on their original branch.
+
 ## 2027-01-02 — Optional fast local transfers
 
 ### Added

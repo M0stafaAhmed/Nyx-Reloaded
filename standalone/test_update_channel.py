@@ -74,6 +74,57 @@ class UpdateChannelTests(unittest.TestCase):
         git(self.repo, "update-server-info")
         return git(self.repo, "rev-parse", "HEAD")
 
+    def development(self):
+        git(self.repo, "switch", "-qc", "development", self.before)
+        candidate = self.commit("dev")
+        git(self.root, "switch", "-qc", "development")
+        return candidate
+
+    def test_development_isolated_update_rollback_and_recovery(self):
+        candidate = self.development()
+        status = self.c.status()
+        self.assertEqual((status["channel"], status["latest"]), ("development", candidate))
+        with self.assertRaises(updates.UpdateError):
+            self.c.queue(self.before, self.after)  # stable has a different tip
+        self.c.queue(self.before, candidate)
+        job = self.c.prepare()
+        self.assertEqual(self.c.head(), candidate)
+        self.c.finish(job, False, "ok")
+        self.assertEqual(git(self.root, "rev-parse", "origin/development"), candidate)
+        self.assertEqual(git(self.root, "rev-parse", "main"), self.before)
+        self.c.queue(candidate, self.before, rollback=True)
+        self.c.finish(self.c.prepare(), False, "back")
+        self.assertEqual(self.c.head(), self.before)
+        self.c.queue(self.before, candidate)
+        self.c.prepare()
+        Installer(self.root).prepare()  # simulate an interrupted launch
+        self.assertEqual(self.c.head(), self.before)
+        self.assertEqual(git(self.root, "branch", "--show-current"), "development")
+        self.assertEqual(git(self.root, "rev-parse", "main"), self.before)
+
+    def test_pending_job_and_cache_cannot_cross_channels(self):
+        self.c.status()
+        self.c.queue(self.before, self.after)
+        git(self.root, "switch", "-qc", "development")
+        with self.assertRaises(updates.UpdateError):
+            self.c.status()
+        other = Installer(self.root)
+        with self.assertRaises(updates.UpdateError):
+            other.prepare()
+        with self.assertRaises(updates.UpdateError):
+            other.cancel(self.before, self.after)
+        self.assertTrue(self.c.pending.is_file())
+        self.assertEqual(other.head(), self.before)
+        git(self.root, "switch", "-q", "main")
+        self.c.cancel(self.before, self.after)
+
+    def test_development_without_remote_does_not_fall_back_to_main(self):
+        git(self.root, "switch", "-qc", "development")
+        status = self.c.status()
+        self.assertIn("error", status)
+        self.assertIsNone(status["latest"])
+        self.assertEqual(status["channel"], "development")
+
     def test_review_is_read_only_and_scheduled_notes_work_offline(self):
         document = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf8")
         target = self.commit("Publish notes", "CHANGELOG.md", document)

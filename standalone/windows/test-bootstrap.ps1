@@ -1,11 +1,13 @@
 # Exercise the published bootstrap with real MinGit, uv, managed Python and a local dataset.
 # Hosted runners have no NVIDIA device. Stop at the production preview, before build.
+param([ValidateSet('main','development')][string]$LocalChannel, [string]$Revision = $env:GITHUB_SHA)
 $ErrorActionPreference = 'Stop'
 $checkout = Split-Path (Split-Path $PSScriptRoot)
-if (!$env:RUNNER_TEMP -or $env:GITHUB_SHA -notmatch '^[a-f0-9]{40}$') {
-    throw 'Run the public bootstrap check in the Windows workflow.'
+$scratch = if ($LocalChannel) { [IO.Path]::GetTempPath() } else { $env:RUNNER_TEMP }
+if (!$scratch -or $Revision -notmatch '^[a-f0-9]{40}$') {
+    throw 'Pass the local fixture revision or use the published revision check.'
 }
-$base = Join-Path $env:RUNNER_TEMP ('nyx-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+$base = Join-Path $scratch ('nyx-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $old = Join-Path $base 'Earlier NYX'
 $root = Join-Path $base 'NYX'
 $datasets = Join-Path $old 'decision/datasets'
@@ -17,8 +19,16 @@ try {
     Copy-Item -LiteralPath (Join-Path $checkout 'studio/backend/tests/data/plan_vs_answer.jsonl') -Destination $dataset
     $before = (Get-FileHash -LiteralPath $dataset).Hash
     Copy-Item -LiteralPath (Join-Path $checkout 'Restore-NYX.ps1') -Destination $entry
+    $options = @{}
+    if ($LocalChannel) {
+        $url = [uri]::new($checkout, [UriKind]::Absolute).AbsoluteUri
+        $script = [IO.File]::ReadAllText($entry)
+        $script = $script -replace '(?m)^\$url = ''[^'']+''', ("`$url = '" + $url + "'")
+        [IO.File]::WriteAllText($entry, $script)
+        $options.Channel = $LocalChannel
+    }
     foreach ($attempt in 1,2) {
-        $result = & $entry -Revision $env:GITHUB_SHA -Plan -SearchRoot $base -DataRoot $root
+        $result = & $entry @options -Revision $Revision -Plan -SearchRoot $base -DataRoot $root
         $result | Out-Host
         $lines = $result -join ' '
         if ($lines -notmatch 'Preview complete' -or $lines -notmatch 'Datasets and uploads: 1' -or
@@ -30,14 +40,17 @@ try {
         $gitDir = Join-Path $target ('.nyx-tools/git-' + $pin.sha256.Substring(0,12))
         $git = Join-Path $gitDir $pin.exe
         $head = & $git -C $target rev-parse HEAD
-        if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong installed revision' }
+        if ($LASTEXITCODE -ne 0 -or $head -ne $Revision) { throw 'Wrong installed revision' }
+        if ($LocalChannel -and (& $git -C $target branch --show-current) -cne $LocalChannel) {
+            throw 'Unexpected installed channel.'
+        }
         if ((Test-Path -LiteralPath (Join-Path $root 'decision')) -or
             (Test-Path -LiteralPath (Join-Path $target '.nyx/install.json')) -or
             (Get-FileHash -LiteralPath $dataset).Hash -ne $before) {
             throw 'Preview changed data or built the application.'
         }
     }
-    & (Join-Path $PSScriptRoot 'test-resume.ps1') -GitDirectory $gitDir
+    & (Join-Path $PSScriptRoot 'test-resume.ps1') -GitDirectory $gitDir @options
     Write-Host 'PASS real bootstrap, initial discovery and second preview on the same checkout.'
 } finally {
     Set-Location -LiteralPath $original.Path

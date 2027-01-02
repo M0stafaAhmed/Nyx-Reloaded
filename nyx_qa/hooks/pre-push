@@ -1,0 +1,18 @@
+#!/bin/sh
+# Test only the exact current tip. Do not quietly approve a different ref.
+set -eu
+export POWERSHELL_TELEMETRY_OPTOUT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off
+run=no
+while read -r localref sha remote remote_sha
+do
+    case "$sha" in *[!0]*) ;; *) continue ;; esac
+    if [ "$sha" != "$(git rev-parse HEAD)" ]; then
+        echo 'Check out the revision to test before pushing.' >&2
+        exit 1
+    fi
+    run=yes
+done
+if [ "$run" = yes ]; then
+    shell=$(command -v pwsh || command -v powershell.exe)
+    exec "$shell" -NoProfile -File ./Test-NYX.ps1 -Mode Regression
+fi

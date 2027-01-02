@@ -15,7 +15,7 @@ import uuid
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from standalone.update_channel import (
-    Channel, ENTRY, FRONTEND, MAIN, UpdateError, exclusive, read, require, revision, save, timestamp,
+    Channel, ENTRY, FRONTEND, UpdateError, exclusive, read, require, revision, save, timestamp,
 )
 
 
@@ -99,6 +99,7 @@ class Installer(Channel):
             build_ui(Path(work) / FRONTEND, candidate, fresh=True)
 
     def validated(self, job):
+        self.check_job(job)
         before, target = revision(job["before"]), revision(job["target"])
         require(self.local(clean=True) == before, "Checkout changed since scheduling.")
         require(self.git("rev-parse", "refs/nyx/pending") == target,
@@ -109,13 +110,14 @@ class Installer(Channel):
         return self.plan(before, target, rollback)
 
     def switch(self, before, after):
-        # Two-tree checkout refuses conflicting edits. Move only the local main ref,
+        # Two-tree checkout refuses conflicting edits. Move only the validated branch,
         # and only if it still points at the revision we inspected.
         # A byte-identical file can have new timestamps. Low-level read-tree
         # requires current index stat data even when status reports no edits.
+        ref = self.branch_ref()
         self.git("update-index", "--really-refresh")
         self.git("read-tree", "-m", "-u", before, after, timeout=180)
-        self.git("update-ref", "-m", "NYX Studio update", MAIN, after, before)
+        self.git("update-ref", "-m", "NYX Studio update", ref, after, before)
         require(self.local(clean=True) == after, "Could not verify the new source.")
 
     def activate(self, job):
@@ -133,6 +135,7 @@ class Installer(Channel):
             (folder / "candidate").rename(self.dist)
 
     def restore(self, job):
+        self.check_job(job)
         folder = self.folder(job)
         if not job["bootstrap"]:
             before, target = revision(job["before"]), revision(job["target"])
@@ -147,7 +150,7 @@ class Installer(Channel):
                 require(index == self.git("rev-parse", before + "^{tree}"),
                         "Preserving staged changes. Recovery paused.")
             if self.head() == target:
-                self.git("update-ref", "-m", "NYX startup recovery", MAIN, before, target)
+                self.git("update-ref", "-m", "NYX startup recovery", self.branch_ref(), before, target)
             require(self.local(clean=True) == before, "Recovery requires review.")
         original = folder / "original"
         if original.is_dir():
@@ -160,7 +163,7 @@ class Installer(Channel):
     def finish(self, job, failed, message):
         current = job["before"] if failed else job["target"]
         previous = None if failed or job["bootstrap"] or job["rollback"] else job["before"]
-        save(self.result, dict(time=timestamp(), current=current, previous=previous,
+        save(self.result, dict(channel=job.get("channel", "main"), time=timestamp(), current=current, previous=previous,
                                failed=failed, message=message, id=job["id"]))
         self.journal.unlink(missing_ok=True)
         print("NYX |", message, flush=True)
@@ -168,6 +171,7 @@ class Installer(Channel):
     def prepare(self):
         inflight = read(self.journal)
         if inflight:
+            self.check_job(inflight)
             completed = read(self.result)
             if completed and completed.get("id") == inflight["id"]:
                 self.journal.unlink()
@@ -178,8 +182,10 @@ class Installer(Channel):
         if not job and (self.dist / ENTRY).is_file():
             return None
         if not job:
-            job = dict(bootstrap=True, before=None, target=None, frontend=True, rollback=False)
+            self.branch_ref()
+            job = dict(channel=self.branch, bootstrap=True, before=None, target=None, frontend=True, rollback=False)
         else:
+            self.check_job(job)
             job["bootstrap"] = False
         job["id"] = uuid.uuid4().hex
         try:

@@ -4,3 +4,4 @@
 *.ps1 text eol=lf
 native_r4/*.json -text
 *.cmd text eol=crlf
+nyx_qa/hooks/* text eol=lf

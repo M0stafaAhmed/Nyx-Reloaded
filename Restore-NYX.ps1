@@ -4,6 +4,7 @@ param(
     [ValidatePattern('^(latest|[a-f0-9]{40})$')][string]$Revision = 'latest',
     [ValidatePattern('^(latest|nyx-v2-[a-f0-9]{24})$')][string]$Tag = 'latest',
     [int]$Port,
+    [ValidateSet('main','development')][string]$Channel,
     [ValidateSet('Auto','Fresh','Migrate','GitHub','Manual')][string]$Mode = 'Auto',
     [string]$DataRoot, [string]$SourceRoot, [string]$SearchRoot, [switch]$Plan,
     [switch]$NoStart,
@@ -38,7 +39,9 @@ if ($SourceRoot) {
 $parent = Join-Path $root 'source'
 $target = Join-Path $parent 'NYX-Windows'
 $url = 'https://github.com/M0stafaAhmed/Nyx-Reloaded.git'
-$branch = 'main'
+# A downloaded script has no Git metadata. The documented development command
+# passes -Channel. Resume always stays on the existing checkout's branch.
+$branch = if ($Channel) { $Channel.ToLowerInvariant() } else { 'main' }
 # Trust pin for the bootstrap tool only. NYX itself always resolves the requested branch or revision.
 $gitSha = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
 foreach ($key in 'GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY') {
@@ -58,6 +61,15 @@ Write-Host "NYX | Destination: $root"
 Write-Host "NYX | Put local .gguf models directly in $root\models. Choose a model in NYX."
 Write-Host "NYX | Preparing the installer. You can copy an old installation or start fresh."
 $newCheckout = !(Test-Path -LiteralPath $target)
+if (!$Channel) {
+    $source = if ($newCheckout) { $PSScriptRoot } else { $target }
+    $headFile = Join-Path $source '.git/HEAD'
+    if (Test-Path -LiteralPath $headFile -PathType Leaf) {
+        $reference = [IO.File]::ReadAllText($headFile).Trim()
+        if ($reference -cmatch '^ref: refs/heads/(main|development)$') { $branch = $Matches[1] }
+        else { throw 'Unsupported checkout branch. Choose a supported channel.' }
+    }
+}
 if ($newCheckout) {
     $tmp = Join-Path $parent ('.nyx-setup-' + [guid]::NewGuid().ToString('N'))
     [void](New-Item -ItemType Directory -Path $tmp)
@@ -90,7 +102,7 @@ if ($newCheckout) {
         if (!(Test-Path -LiteralPath $git -PathType Leaf)) { throw 'Portable Git executable missing.' }
         [IO.File]::WriteAllText((Join-Path $gitDir '.nyx-sha256'), $gitSha)
         $code = Join-Path $tmp 'code'
-        Write-Host 'NYX | Getting NYX from main. First setup may take a few minutes.'
+        Write-Host "NYX | Getting NYX from $branch. First setup may take a few minutes."
         & $git -c core.longpaths=true clone --single-branch --no-tags --no-checkout --branch $branch $url $code
         if ($LASTEXITCODE -ne 0) { throw 'Download failed. Rerun the bootstrap.' }
         if ($Revision -eq 'latest') {
@@ -98,7 +110,7 @@ if ($newCheckout) {
             if ($LASTEXITCODE -ne 0 -or $Revision -notmatch '^[a-f0-9]{40}$') { throw 'Missing branch head.' }
         }
         & $git -C $code merge-base --is-ancestor $Revision HEAD
-        if ($LASTEXITCODE -ne 0) { throw 'Revision not found on main.' }
+        if ($LASTEXITCODE -ne 0) { throw "Revision not found on $branch." }
         & $git -C $code config --local core.autocrlf false
         if ($LASTEXITCODE -ne 0) { throw 'Could not configure Git text handling.' }
         & $git -C $code -c core.longpaths=true switch -c nyx-install $Revision
@@ -235,7 +247,7 @@ if ($update) { Write-Host "NYX | Resuming setup with the latest $branch." }
 Write-Host "NYX | $branch at $head"
 $installer = Join-Path $target 'Install-NYX.ps1'
 if (!(Test-Path -LiteralPath (Join-Path $target 'standalone/local_setup.py') -PathType Leaf)) {
-    if ($Mode -ne 'GitHub') { throw 'This revision predates local migration. Use a fresh checkout of main.' }
+    if ($Mode -ne 'GitHub') { throw 'This revision predates local migration. Use a fresh checkout of this channel.' }
     & $installer -FromGitHub -Tag $Tag -NoStart:$NoStart @extra
 } else {
     & $installer -Mode $Mode -DataRoot $root -SourceRoot $SourceRoot -SearchRoot $SearchRoot `

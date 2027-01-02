@@ -4,15 +4,15 @@ This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and 
 
 ## Copy from an older installation
 
-For a new Git installation, save the current [Restore-NYX.ps1](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1) outside the old and new folders. Stop the old server and training. Keep an independent backup and keep the old installation intact until you verify the new one. Open PowerShell in the folder containing the downloaded script.
+For a new Git installation, save the current [Restore-NYX.ps1](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/development/Restore-NYX.ps1) outside the old and new folders. Stop the old server and training. Keep an independent backup and keep the old installation intact until you verify the new one. Open PowerShell in the folder containing the downloaded script.
 
 ```powershell
-.\Restore-NYX.ps1
+.\Restore-NYX.ps1 -Channel development
 ```
 
 The default destination is `D:\NYX` or the NYX folder in your Windows profile if D is unavailable. No folder arguments are required. The menu shows the GGUF engine and port (CUDA and 8899 on a new installation). Press V for Vulkan, C for CUDA or P to change the port, then enter a mode number. Copy includes discovery, a package review and confirmation in the same session. For an alternate destination use `-DataRoot`.
 
-If setup stops, rerun the [same PowerShell block](../README.md#install-on-windows) to get the current bootstrap. For an unfinished Git installation, it checks the origin, branch and working tree, fetches `main` and fast-forwards to the fetched commit before resuming. An active setup, local edits, divergent history or a failed fetch stops the update. Check the error and retry with the same command. Keep the source, models, build folders and lock files in place.
+If setup stops, rerun the [same PowerShell block](../README.md#install-on-windows) to get the current bootstrap. For an unfinished Git installation, it checks the origin, branch and working tree, fetches the original branch and fast-forwards to the fetched commit before resuming. An active setup, local edits, divergent history or a failed fetch stops the update. Check the error and retry with the same command. Keep the source, models, build folders and lock files in place.
 
 `-Plan` and an explicit revision keep the existing checkout at its selected revision. A completed installation starts with its saved settings. Use Settings > About for subsequent updates.
 
@@ -97,13 +97,13 @@ The profile export, Git library, packages and build retain their own validation 
 
 ## NYX Studio updates
 
-The Windows installation created by `Restore-NYX.ps1` uses Git on `main`. Its bundled Git, Node and Python handle updates for the signed-in owner on the installation computer. The channel checks only `https://github.com/M0stafaAhmed/Nyx-Reloaded.git`. It never downloads a personal backup, retrains a model or replaces the GPU environment. The portable GGUF runtime and the AI-Thinking data have separate lifecycles.
+The Windows installation created by `Restore-NYX.ps1` tracks the currently installed Git branch. Use `-Channel development` for a separate preview installation. The updater accepts only `main` and `development`. It will not silently switch channels or apply another branch’s pending update. Its bundled Git, Node and Python handle updates for the signed-in owner on the installation computer. The channel checks only `https://github.com/M0stafaAhmed/Nyx-Reloaded.git`. It never downloads a personal backup, retrains a model or replaces the GPU environment. The portable GGUF runtime and the AI-Thinking data have separate lifecycles.
 
 ### Enable an existing installation once
 
 If **Settings → About** already shows **Check for updates**, skip to [normal use](#normal-use).
 
-For an older installed Git checkout on `main`, finish any active jobs and stop the server. Open PowerShell in the existing `NYX-Windows` folder. Run `.\Connect-NYX.ps1` once to check the remote and fast-forward the checkout. If it succeeds, run `.\Start-NYX.ps1` with your usual options and keep the window open while the interface builds. The first activation has no automatic rollback. Subsequent updates through Studio support rollback.
+For an older installed Git checkout on a supported branch, finish any active jobs and stop the server. Open PowerShell in the existing `NYX-Windows` folder. Run `.\Connect-NYX.ps1` once to check the remote and fast-forward the checkout. If it succeeds, run `.\Start-NYX.ps1` with your usual options and keep the window open while the interface builds. The first activation has no automatic rollback. Subsequent updates through Studio support rollback.
 
 For an extracted ZIP or a checkout on the old standalone branch, follow the [Git connection guide](GITHUB-TRANSFER.md#new-windows-pc) first. Isolated test profiles and the upstream desktop shell do not run this channel.
 
@@ -141,7 +141,7 @@ The pack contains a shallow Git snapshot of the required AI-Thinking revision an
 
 ## Windows CUDA upgrade
 
-Stop NYX and fast-forward the existing checkout on main. Select a runtime per session. A working installation needs no rebuild, profile restore or new model download.
+Stop NYX and fast-forward the existing checkout on its installed branch. Select a runtime per session. A working installation needs no rebuild, profile restore or new model download.
 
 | PowerShell command | GGUF runtime | Local GGUF memory policy |
 | --- | --- | --- |

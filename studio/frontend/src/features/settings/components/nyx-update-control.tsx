@@ -32,7 +32,7 @@ export function NyxUpdateControl() {
         <div className="flex flex-col gap-1">
           <h3 className="text-sm font-semibold" aria-live="polite">{message}</h3>
           <div className="text-xs text-muted-foreground">
-            Nyx-Reloaded / main{current && <> · Installed <code>{current.slice(0, 8)}</code></>}
+            Nyx-Reloaded / {status?.channel ?? "…"}{current && <> · Installed <code>{current.slice(0, 8)}</code></>}
           </div>
         </div>
         <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void request("check")}>

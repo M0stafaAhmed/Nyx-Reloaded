@@ -85,6 +85,7 @@ def changelog(channel, current, target):
         if target == current:
             return local_notes(channel, current)
         if pending:
+            channel.check_job(pending)
             require(pending["target"] == target and pending["before"] == current,
                     "Scheduled version changed. Refresh the update status.")
             notes = local_notes(channel, target)

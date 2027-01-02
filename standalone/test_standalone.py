@@ -1,4 +1,5 @@
 """Offline checks for the NYX-specific browser build."""
+import json
 import os
 import subprocess
 import sys
@@ -35,7 +36,13 @@ class Standalone(unittest.TestCase):
         with patch.dict(os.environ, launch.environment(Path("test-library"))):
             catalog, methods, meta = nyx_prepare.sources(Path(nyx_prepare.__file__).parent)
         self.assertEqual(meta["mode"], "description")
-        self.assertEqual(len(catalog), 211)
+        registry = Path(nyx_prepare.__file__).with_name("nyx_catalog.json")
+        entries = json.loads(registry.read_bytes())
+        if "subdomains" in entries:
+            entries = {row["id"]: row["title"] for row in entries["subdomains"]
+                       if row["method_status"] == "verified"}
+        self.assertEqual(catalog, entries)
+        self.assertTrue(catalog)
         self.assertEqual(set(catalog), set(methods))
 
     def test_profile_isolation(self):

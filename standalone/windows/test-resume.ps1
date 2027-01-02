@@ -1,5 +1,5 @@
 # Use a disposable origin with two installer revisions and the real bootstrap Git.
-param([Parameter(Mandatory)][string]$GitDirectory)
+param([Parameter(Mandatory)][string]$GitDirectory, [ValidateSet('main','development')][string]$Channel = 'main')
 $ErrorActionPreference = 'Stop'
 $checkout = Split-Path (Split-Path $PSScriptRoot)
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('nyx-retry-' + [guid]::NewGuid().ToString('N'))
@@ -31,7 +31,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $remote 'standalone/local_setup.py'), '# fixture')
     $install = Join-Path $remote 'Install-NYX.ps1'
     [IO.File]::WriteAllText($install, "throw 'old installer'")
-    Invoke-FixtureGit init -q -b main $remote
+    Invoke-FixtureGit init -q -b $Channel $remote
     Invoke-FixtureGit -C $remote add .
     Invoke-FixtureGit -C $remote commit -qm before
     $old = Invoke-FixtureGit -C $remote rev-parse HEAD

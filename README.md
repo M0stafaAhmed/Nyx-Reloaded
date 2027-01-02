@@ -1,20 +1,24 @@
 # Nyx-Reloaded
 
+**Development channel.** This checkout follows `development` for previews. Use [stable](https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main) for the released installer. For development and local acceptance see [Test-NYX](nyx_qa/README.md).
+
 ## Install on Windows
+
+Use a separate destination for development. Add `-DataRoot` with a new folder to the command if the default location is already in use. When running a downloaded copy outside Git, explicitly pass `-Channel development`. A new download without channel information defaults to stable. Existing checkouts keep their channel.
 
 Use 64-bit Windows PowerShell on a Windows x64 PC with an NVIDIA GPU and a working driver. Close your old NYX server and training jobs before copying. Keep your old folder and backups. Git, Python, Node, uv and stock Studio are not prerequisites.
 
-[Download the PowerShell installer](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1) or paste this block in PowerShell to get and run the same script from this repository.
+[Download the PowerShell installer](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/development/Restore-NYX.ps1) or paste this block in PowerShell to get and run the same script from this repository.
 
 ```powershell
 & {
     $setup = Join-Path $env:TEMP ("Restore-NYX-" + [guid]::NewGuid() + ".ps1")
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1' -OutFile $setup -ErrorAction Stop
-    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $setup
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/development/Restore-NYX.ps1' -OutFile $setup -ErrorAction Stop
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $setup -Channel development
 }
 ```
 
-Setup prepares a private copy of the tools and downloads the source from `main`. It shows the destination, port and GGUF engine. You can accept the defaults by choosing a setup mode.
+Setup prepares a private copy of the tools and downloads the source from the selected channel. It shows the destination, port and GGUF engine. You can accept the defaults by choosing a setup mode.
 
 | Choose | What happens |
 | --- | --- |
@@ -27,7 +31,7 @@ If there are several installations, profiles or models, choose from the lists. F
 
 **Local copy verification** · Press Enter for the default SHA-256 checks. Type `FAST` to skip hashing local data for this run. It copies missing files and replaces selected files with a different size or a recorded verification failure. **Use FAST at your own risk.** A file of the same size can contain different or corrupted data. Keep a backup.
 
-**Interrupted setup?** Close the old server and rerun the same PowerShell block above. The installer checks for the latest `main`, updates an unfinished checkout and resumes the confirmed selection. Keep the original folder available. You can choose `FAST` again when resuming a copy. If you chose a custom destination, use the same `-DataRoot` again.
+**Interrupted setup?** Close the old server and rerun the same PowerShell block above. The installer checks for the latest commit on its original channel, updates an unfinished checkout and resumes the confirmed selection. Keep the original folder available. You can choose `FAST` again when resuming a copy. If you chose a custom destination, use the same `-DataRoot` again.
 
 **Where do my models go?** Put your `.gguf` files directly in the models folder printed by setup, usually `D:\NYX\models` or `$env:USERPROFILE\NYX\models`. Keep their filenames. Open the local address shown, usually `http://127.0.0.1:8899`, and select your model in NYX.
 
@@ -39,7 +43,7 @@ NYX is an independent custom build of Unsloth Studio. The browser About page lin
 
 ## Update NYX from Studio
 
-The installed Windows Git edition checks [Nyx-Reloaded on main](https://github.com/M0stafaAhmed/Nyx-Reloaded/tree/main). Choose **Settings → About → Check for updates**. Open **Review changes** to read the [NYX changelog](CHANGELOG.md) inside Studio. Select **Install on next start** when you're ready. Your current chat and training sessions keep running.
+The installed Windows Git edition checks the installed Git branch. Settings shows either `development` or `main`. Choose **Settings → About → Check for updates**. Open **Review changes** to read the [NYX changelog](CHANGELOG.md) inside Studio. Select **Install on next start** when you're ready. Your current chat and training sessions keep running.
 
 Finish any active jobs, stop the server with Ctrl+C and run `.\Start-NYX.ps1` in PowerShell with your usual options. The launcher rebuilds the interface only when needed and checks the new server. Return to **Settings → About** to confirm the installed revision. See the [update guide](standalone/INSTALL.md#nyx-studio-updates) for older installations, cancellation and rollback.
 
@@ -74,7 +78,7 @@ No checkout of Open WebUI, a separate Studio repository or a global Studio insta
 Use a full, non-shallow clone in a **new** short directory. Install Git, Python 3.12, uv, Node 24 and npm 11.10+ first. Building downloads dependencies and requires several GB. Windows builds use PyTorch 2.11 with CUDA 12.6 for local Clef inference. The Linux smoke build uses CPU PyTorch. Supply llama-server separately for GGUF. Existing Windows builds upgrade the Decision environment on first assisted startup without rebuilding the UI or restoring the profile again.
 
 ~~~powershell
-git clone --single-branch --branch main https://github.com/M0stafaAhmed/Nyx-Reloaded.git D:\NYX\source\Nyx-Standalone
+git clone --single-branch --branch development https://github.com/M0stafaAhmed/Nyx-Reloaded.git D:\NYX\source\Nyx-Standalone
 Set-Location D:\NYX\source\Nyx-Standalone
 py -3.12 standalone/build.py
 if ($LASTEXITCODE -ne 0) { throw 'Build failed. Do not start.' }
