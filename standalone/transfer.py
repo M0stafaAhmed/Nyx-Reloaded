@@ -13,7 +13,9 @@ from standalone import install, legacy_cache
 MIB = 1024**2
 MIN_BATCH = 32
 MAX_BATCH = 96
-MIN_LARGE = 64 * MIB
+MIN_LARGE = 512 * MIB
+MIN_BATCH_BYTES = 64 * MIB
+SMALL_LIMIT = 128 * MIB
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,11 @@ class Storage:
 
     @property
     def large(self):
-        return MIN_LARGE if self.free_mib < 4096 else 128 * MIB
+        # Reserve unbuffered I/O for files that could put pressure on the file cache.
+        # This is a memory policy, not a promise of higher throughput.
+        if not self.free_mib:
+            return 1024 * MIB
+        return max(MIN_LARGE, min(8192, self.free_mib // 4) * MIB)
 
     @classmethod
     def from_report(cls, report, cpu, same_drive):
@@ -153,12 +159,25 @@ def groups(items):
     folders = {}
     for item in items:
         if literal(item):
-            folders.setdefault((item.source.parent, item.target.parent), []).append(item)
+            folders.setdefault((item.source.parent, item.target.parent, item.size < SMALL_LIMIT), []).append(item)
         else:
             yield [item]
     for siblings in folders.values():
         for start in range(0, len(siblings), MAX_BATCH):
             yield siblings[start:start + MAX_BATCH]
+
+
+def parallel_candidate(batch):
+    return (len(batch) >= MIN_BATCH and all(i.size < SMALL_LIMIT for i in batch)
+            and sum(i.size for i in batch) >= MIN_BATCH_BYTES)
+
+
+def needs_probe(batches):
+    # Don't pay for the PowerShell storage query on a small transfer or resume.
+    if sum(i.size for batch in batches for i in batch) < MIN_LARGE:
+        return False
+    return any(parallel_candidate(batch) or
+               any(i.size >= MIN_LARGE and literal(i) for i in batch) for batch in batches)
 
 
 def robocopy_args(exe, items, stage, device):
@@ -173,6 +192,27 @@ def robocopy_args(exe, items, stage, device):
     elif device.threads > 1:
         args.append(f"/MT:{min(device.threads, len(items))}")
     return args
+
+
+def supports_options(exe, parent, options):
+    """Check the installed Robocopy's switch support without touching the source."""
+    try:
+        with tempfile.TemporaryDirectory(dir=direct(parent)) as folder:
+            src, dst = Path(folder) / "from", Path(folder) / "to"
+            src.mkdir()
+            dst.mkdir()
+            probe = File(src / "probe.bin", dst / "probe.bin", (0, 0, 0))
+            # /L lists only. Test the actual flags, including /COPY:DX for stream exclusion.
+            args = robocopy_args(exe, [probe], dst, Storage(1))
+            for option in options:
+                result = subprocess.run([*args, option, "/L"], timeout=10,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.STDOUT)
+                if not 0 <= result.returncode < 8:
+                    return False
+            return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def run_robocopy(args):
@@ -238,14 +278,24 @@ def transfer(source, target, files):
     system = system_directory()
     exe = system / "robocopy.exe" if system else None
     device = None
-    if exe and exe.is_file() and any(len(batch) >= MIN_BATCH or
-            any(f.size >= MIN_LARGE for f in batch) for batch in batches):
+    if exe and exe.is_file() and needs_probe(batches):
         print("NYX | Checking source and destination disks, CPU and available memory.", flush=True)
         device = storage(system, source, target)
         relation = {True: "same disk", False: "separate disks", None: "disk mapping unknown"}
         print(f"NYX | {device.source} -> {device.target}, {relation[device.same_disk]} | "
               f"{device.cpu} logical CPUs | free RAM: {device.free_mib or 'unknown'} MiB | "
               f"up to {device.threads} small-file streams | /J from {device.large//MIB} MiB", flush=True)
+        options = []
+        if any(item.size >= device.large and literal(item) for item in pending):
+            options.append("/J")
+        if device.threads > 1 and any(map(parallel_candidate, batches)):
+            options.append(f"/MT:{device.threads}")
+        if not options:
+            print("NYX | Using verified individual copies for this disk and workload.")
+            device = None
+        elif not supports_options(exe, target, options):
+            print("NYX | Robocopy option check unavailable. Using verified individual copies.")
+            device = None
     else:
         print("NYX | Using verified individual copies (small selection or Robocopy unavailable).")
     copied = 0
@@ -257,11 +307,13 @@ def transfer(source, target, files):
                 copied += 1
             else:
                 small.append(item)
-        if device and device.threads > 1 and len(small) >= MIN_BATCH:
+        if device and device.threads > 1 and parallel_candidate(small):
             copy_batch(exe, small, device)
             copied += len(small)
         else:
             for item in small:
+                if item.size >= SMALL_LIMIT:
+                    print(f"NYX | Copying and checking {item.source.name} | {item.size/MIB:.1f} MiB", flush=True)
                 publish(item.source, item.target, item.expected)
                 copied += 1
         print(f"NYX | Verified {copied}/{len(pending)} new files.", flush=True)

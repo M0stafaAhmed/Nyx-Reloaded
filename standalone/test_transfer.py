@@ -41,8 +41,45 @@ class Transfer(unittest.TestCase):
         self.assertEqual(budget("SSD", "SSD", False), 4)
         self.assertEqual(budget("NVMe", "NVMe", False, cpu=4), 2)
         self.assertEqual(budget("NVMe", "NVMe", False, free=1550), 1)
-        self.assertEqual(transport.Storage(8, 1024).large, 64 * transport.MIB)
-        self.assertEqual(self.device.large, 128 * transport.MIB)
+        self.assertEqual(transport.Storage(8, 1024).large, 512 * transport.MIB)
+        self.assertEqual(transport.Storage(8).large, 1024 * transport.MIB)
+        self.assertEqual(self.device.large, 2048 * transport.MIB)
+        self.assertEqual(transport.Storage(8, 65536).large, 8192 * transport.MIB)
+
+    def test_cost_limits_include_the_bytes_per_batch_and_remaining_plan(self):
+        def batch(count, size):
+            return [transport.File(self.source / str(i), self.target / str(i), (size, 0, i))
+                    for i in range(count)]
+        one = batch(1, 128 * transport.MIB)
+        tiny = batch(64, 259246)
+        enough = batch(32, 2 * transport.MIB)
+        model = batch(1, 14_439_363_584)
+        self.assertFalse(transport.needs_probe([one, tiny]))
+        self.assertFalse(transport.parallel_candidate(tiny))
+        self.assertFalse(transport.parallel_candidate(batch(31, 3 * transport.MIB)))
+        self.assertTrue(transport.parallel_candidate(enough))
+        self.assertFalse(transport.needs_probe([enough]))
+        self.assertTrue(transport.needs_probe([model, enough]))
+        self.assertTrue(transport.needs_probe([enough] * 8))
+        self.assertFalse(transport.parallel_candidate(batch(32, 128 * transport.MIB)))
+        self.assertGreater(model[0].size, self.device.large)
+
+    def test_option_check_is_list_only_and_falls_back_for_older_windows(self):
+        with patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertTrue(transport.supports_options(self.exe, self.target, ["/J", "/MT:2"]))
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                args = call.args[0]
+                self.assertIn("/L", args)
+                self.assertIn("/COPY:DX", args)
+                self.assertTrue(args[1].is_relative_to(self.target))
+                self.assertFalse(args[1].exists())
+            run.return_value.returncode = 16
+            self.assertFalse(transport.supports_options(self.exe, self.target, ["/J"]))
+            run.side_effect = subprocess.TimeoutExpired("robocopy", 10)
+            self.assertFalse(transport.supports_options(self.exe, self.target, ["/J"]))
+        self.assertEqual(list(self.target.iterdir()), [])
 
     def test_two_volumes_can_share_one_disk(self):
         report = {"source": {"media": "SSD", "number": 0}, "target": {"media": "SSD", "number": 0},
@@ -148,6 +185,9 @@ class Transfer(unittest.TestCase):
                 shutil.copyfile(args[1] / name, args[2] / name)
         self.exe.touch()
         with patch.object(transport, "system_directory", return_value=self.base), \
+             patch.object(transport, "MIN_LARGE", 1), \
+             patch.object(transport, "MIN_BATCH_BYTES", 1), \
+             patch.object(transport, "supports_options", return_value=True), \
              patch.object(transport, "storage", return_value=self.device), \
              patch.object(transport, "run_robocopy", side_effect=copy) as run:
             transport.transfer(self.source, self.target, files)

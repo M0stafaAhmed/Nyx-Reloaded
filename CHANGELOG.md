@@ -1,5 +1,12 @@
 # NYX changelog
 
+## 2027-01-02 — Avoid unnecessary copy overhead
+
+### Changed
+
+- Small migrations and short resumes skip the disk query. NYX now considers the total size of a batch and reserves unbuffered transfers for files large enough to put pressure on available memory.
+- Setup checks Robocopy options on empty test folders first. Older versions that cannot exclude extra file streams use the individual copier.
+
 ## 2027-01-02 — Automatic Windows copy settings
 
 ### Added
