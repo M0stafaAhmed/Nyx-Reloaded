@@ -1,41 +1,44 @@
-# Read only the characteristics needed to schedule a local migration.
+# This script receives one already verified destination file. Never infer the
+# target from a source path, drive letter, disk name or device index.
 [CmdletBinding()]
-param(
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z]$')][string]$SourceDrive,
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z]$')][string]$TargetDrive
-)
+param([Parameter(Mandatory)][string]$DestinationFile)
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
 
-function Get-NyxCopyDisk([string]$Letter) {
-    $result = @{number = $null; media = 'Unknown'}
-    try {
-        $partitions = @(Get-Partition -DriveLetter $Letter)
-        if ($partitions.Count -ne 1) { return $result }
-        $disk = Get-Disk -Number $partitions[0].DiskNumber
-        if ($null -eq $disk.Number) { return $result }
-        $result.number = [int]$disk.Number
-        if ($disk.BusType -eq 'NVMe') {
-            $result.media = 'NVMe'
-        } elseif ($disk.BusType -in @('SATA','ATA','SAS') -and $disk.UniqueId) {
-            # DeviceId is not guaranteed to be the Windows disk number.
-            $devices = @(Get-PhysicalDisk -UniqueId $disk.UniqueId)
-            if ($devices.Count -eq 1 -and $devices[0].MediaType -in @('SSD','HDD')) {
-                $result.media = [string]$devices[0].MediaType
-            }
-        }
-    } catch {
-        # Restricted storage telemetry should never prevent a safe local copy.
+function Get-NyxSsdVolume {
+    $volumes = @(Get-Volume -FilePath $DestinationFile)
+    if ($volumes.Count -ne 1 -or $volumes[0].DriveType -ne 'Fixed' -or
+        $volumes[0].HealthStatus -ne 'Healthy') { return }
+    $parts = @(Get-Partition -Volume $volumes[0])
+    if ($parts.Count -ne 1 -or $null -eq $parts[0].DiskNumber) { return }
+    $disks = @(Get-Disk -Number $parts[0].DiskNumber)
+    if ($disks.Count -ne 1 -or $disks[0].IsReadOnly -or $disks[0].IsOffline) { return }
+    $disk = $disks[0]
+    if ($disk.BusType -ne 'NVMe') {
+        if (!$disk.UniqueId) { return }
+        $physical = @(Get-PhysicalDisk -UniqueId $disk.UniqueId)
+        if ($physical.Count -ne 1 -or $physical[0].UniqueId -ne $disk.UniqueId -or
+            $physical[0].MediaType -ne 'SSD') { return }
     }
-    return $result
+    return $volumes[0]
 }
 
-$from = Get-NyxCopyDisk $SourceDrive
-$to = if ($SourceDrive -eq $TargetDrive) { $from } else { Get-NyxCopyDisk $TargetDrive }
-$available = 0
+$result = [ordered]@{flush = 'skipped'; retrim = 'skipped'; reason = ''}
 try {
-    $system = Get-CimInstance -ClassName Win32_OperatingSystem -Property FreePhysicalMemory
-    $available = [int][Math]::Floor($system.FreePhysicalMemory / 1024)
-} catch {}
-@{source = $from; target = $to; freeMiB = $available} | ConvertTo-Json -Compress
+    $volume = Get-NyxSsdVolume
+    if ($null -eq $volume) {
+        $result.reason = 'No unambiguous healthy local SSD'
+    } else {
+        try {
+            $null = Write-VolumeCache -InputObject $volume -ErrorAction Stop
+            $result.flush = 'ok'
+        } catch { $result.flush = 'failed (' + $_.CategoryInfo.Category + ')' }
+        try {
+            $null = Optimize-Volume -InputObject $volume -ReTrim -ErrorAction Stop
+            $result.retrim = 'ok'
+        } catch { $result.retrim = 'failed (' + $_.CategoryInfo.Category + ')' }
+    }
+} catch { $result.reason = 'Storage query failed (' + $_.CategoryInfo.Category + ')' }
+$result | ConvertTo-Json -Compress

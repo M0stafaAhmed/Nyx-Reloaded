@@ -1,5 +1,12 @@
 # NYX changelog
 
+## 2027-01-02 — Stream and verify local copies
+
+### Changed
+
+- Setup computes SHA-256 as it copies each new file and checks the staged destination before publishing it. Local migration and manual model imports use the same streaming copier.
+- Between new large files, setup tries a volume flush and ReTrim on the destination SSD. The size threshold is configurable. Unavailable maintenance is reported and file verification continues.
+
 ## 2027-01-02 — Avoid unnecessary copy overhead
 
 ### Changed

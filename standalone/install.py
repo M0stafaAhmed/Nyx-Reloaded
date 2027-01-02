@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -60,13 +59,8 @@ def sha(path):
 def copy_verified(source, target):
     if not direct(source).is_file() or not source.stat().st_size:
         raise ValueError(f"Missing or empty file: {source}")
-    if direct(target).exists():
-        if source != target and sha(source) != sha(target):
-            raise ValueError(f"Conflict, preserved both files: {target}")
-        return
-    shutil.copyfile(source, target)
-    if sha(source) != sha(target):
-        raise ValueError(f"Copy verification failed: {source.name}")
+    from standalone.transfer import publish, stamp
+    publish(source, target, stamp(source))
 
 
 def gguf_files(models):
@@ -86,13 +80,7 @@ def verify_gguf(source):
 def import_gguf(source, models):
     verify_gguf(source)
     target = direct(models / source.name)
-    if target.exists():
-        copy_verified(source, target)
-    else:
-        with tempfile.TemporaryDirectory(dir=models) as tmp:
-            staged = Path(tmp) / source.name
-            copy_verified(source, staged)
-            staged.rename(target)  # Windows refuses an existing destination.
+    copy_verified(source, target)
     return target
 
 
@@ -105,7 +93,7 @@ def check_decision(path):
             json.loads(file.read_bytes())
 
 
-def import_decision(source, outputs):
+def import_decision(source, outputs, *, previous_large=None):
     direct(source)
     if not source.name or source.name.startswith((".", "-")):
         raise ValueError("Select a named, merged checkpoint folder")
@@ -120,9 +108,15 @@ def import_decision(source, outputs):
     with tempfile.TemporaryDirectory(dir=outputs) as tmp:
         staged = Path(tmp) / "run"
         staged.mkdir()
+        from standalone.transfer import stamp, transfer
+        selected = {}
         for file in source.iterdir():
             if file.suffix.lower() in {".json", ".safetensors", ".model", ".txt", ".vocab"} and file.is_file():
-                copy_verified(file, staged / file.name)
+                info = stamp(file)
+                if not info[0]:
+                    raise ValueError(f"Missing or empty file: {file}")
+                selected[staged / file.name] = (file, info)
+        transfer(source, staged, selected, previous_large=previous_large)
         check_decision(staged)
         staged.rename(target)
     return target.name
@@ -171,9 +165,18 @@ def create_layout(root):
     return library, models, outputs
 
 
+def copy_models(source, files, models):
+    from standalone.transfer import stamp, transfer
+    selected = {}
+    for item in files:
+        verify_gguf(item)
+        selected[models / item.name] = (item, stamp(item))
+    return transfer(source, models, selected)
+
+
 def setup_data(root, previous):
     library, models, outputs = create_layout(root)
-    pack = None
+    pack = previous_large = None
     if not previous.get("checkpoint"):
         pack = folder("NYX private transfer folder [Enter for individual files or a fresh setup]: ")
         if pack:
@@ -181,8 +184,7 @@ def setup_data(root, previous):
                 raise ValueError("Invalid private transfer folder")
             if not library.exists():
                 import_library(direct(pack / "AI-Thinking"), library)
-            for item in gguf_files(pack):
-                import_gguf(item, models)
+            previous_large = copy_models(pack, gguf_files(pack), models)
     if library.exists():
         library_at(library)
     else:
@@ -191,13 +193,13 @@ def setup_data(root, previous):
             import_library(source, library)
     available = gguf_files(models)
     for model in available:
-        import_gguf(model, models)
+        verify_gguf(model)
     if not available:
         print(f"NYX | Put your .gguf model in {models} and select it in NYX. Any filename works.")
         if not previous.get("backup_tag"):
             source = folder("Optional .gguf file to copy now [Enter to add later]: ")
             if source:
-                print("NYX | Copying and verifying", import_gguf(source, models))
+                previous_large = copy_models(source.parent, [source], models)
     checkpoint = previous.get("checkpoint")
     if checkpoint:
         if Path(checkpoint).name != checkpoint or checkpoint.startswith(".") or not library.exists():
@@ -210,7 +212,7 @@ def setup_data(root, previous):
         else:
             source = folder("Merged Decision checkpoint directory [Enter for setup without guidance]: ")
         if source:
-            checkpoint = import_decision(source, outputs)
+            checkpoint = import_decision(source, outputs, previous_large=previous_large)
     if not (library.exists() and checkpoint):
         if input("Guided chat is not configured. Install in setup mode? [y/N] ").strip().lower() not in {"y","yes"}:
             raise ValueError("Stopped. Rerun with the private library and merged checkpoint.")

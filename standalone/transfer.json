@@ -1,0 +1,5 @@
+{
+  "buffer_mib": 8,
+  "large_file_mib": 512,
+  "storage_timeout_seconds": 120
+}

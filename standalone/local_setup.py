@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from standalone import discovery, github_restore, github_sync, install, legacy_cache, profile_transfer
-from standalone.transfer import direct, publish, stamp, transfer
+from standalone.transfer import MIB, direct, publish, settings, stamp, transfer
 
 LIBRARY = Path("library/AI/AI-Thinking")
 MODELS = Path("models")
@@ -190,7 +190,12 @@ class Plan:
         print("NYX | AI-Thinking:", "check local revision first" if self.library else
               ("fetch required revision" if self.runs else "deferred"))
         if self.files:
-            print("NYX | Copy method: automatic. After confirmation NYX checks whether Robocopy fits this transfer.")
+            print("NYX | Stream each file with SHA-256 and verify the destination before publishing.")
+            limit = settings().large_bytes
+            large = sum(info[0] >= limit and not dest.exists() for dest, (_, info) in self.files.items())
+            if large > 1:
+                print(f"NYX | {large} new files at least {limit//MIB} MiB. "
+                      f"Try a volume flush and ReTrim in {large - 1} gaps on the destination SSD.")
         print("NYX | No old application, login database, runtime executables or virtual environments copied.")
         if self.skipped:
             print("NYX | Skipped incomplete runs or unsupported files:", len(self.skipped))

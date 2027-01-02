@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from standalone import discovery, install, local_setup as local, profile_transfer as profiles, setup_cuda
+from standalone import discovery, install, local_setup as local, profile_transfer as profiles, setup_cuda, transfer
 from standalone.test_legacy_cache import fake_wheel
 
 
@@ -290,12 +290,13 @@ class LocalSetup(unittest.TestCase):
 
     def test_incomplete_copy_can_retry_but_never_overwrite_or_mix(self):
         before = snapshot(self.old)
-        with patch("builtins.input", return_value="DATA"), patch.object(local.shutil, "copyfile") as copy:
+        original = transfer.stream_copy
+        with patch("builtins.input", return_value="DATA"), patch.object(transfer, "stream_copy") as copy:
             def interrupt(src, dst):
                 if src == self.prometheus:
                     dst.write_bytes(b"partial")
                     raise OSError("disk error")
-                dst.write_bytes(src.read_bytes())
+                return original(src, dst)
             copy.side_effect = interrupt
             with self.assertRaisesRegex(OSError, "disk error"):
                 local.prepare(self.new, self.old, {})

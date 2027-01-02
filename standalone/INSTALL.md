@@ -61,16 +61,23 @@ If both `data/nyx` and `data/studio` are present, choose one. The installer neve
 
 If interrupted, run the same installer again. A recorded local copy remembers its source, profile, checkpoint and selected GGUF names. NYX checks the recorded source and verifies existing files before reusing them. Changed inputs or conflicting files stop the copy. Keep both folders and use a clean destination if they disagree. After startup, verify the selected model, assisted chat, history, datasets and training runs before retiring the old folder. An application rollback does not undo a data migration.
 
-### Automatic Windows file copying
+### Verified local copies
 
-Choose COPY or DATA as usual. Both transfer the same approved files. The choice controls package reuse. After confirmation, NYX checks whether the transfer has large files or enough files in one directory to justify checking the disks. It can use the system Robocopy without installing another utility. No administrator prompt is required. Preview does not run a copy or start a hardware query for the file transfer.
+Both COPY and DATA use the installer's existing Python runtime. Each approved file is streamed to a temporary file in its destination directory. NYX hashes the same chunks it writes, flushes the file, then reads the staged copy independently for SHA-256 verification. Only a matching file is published. Existing outputs are checked before reuse. Conflicts, changed sources, and failed copies stop setup without replacing existing files. As before, preview can validate headers and compare existing files.
 
-- Under 512 MiB remaining, NYX skips disk discovery and uses individual copies. This also applies when resuming a nearly complete migration.
-- A large file can use one unbuffered stream (`/J`) to limit file-cache pressure. The threshold is a quarter of available RAM, with a minimum of 512 MiB and a maximum of 8 GiB. If available RAM is unknown, it is 1 GiB.
-- A batch of at least 32 files under 128 MiB each and totaling at least 64 MiB in the same source and destination folders can use `/MT` on identified solid-state storage. The cap is two streams on one SSD, four on one NVMe disk or two SSDs and eight on separate NVMe disks. NYX also caps concurrency by available RAM and logical processor count. Separate drive letters can share a physical disk.
-- Small selections, rotational disks and unknown storage use individual copies for the smaller files. If the system Robocopy is missing or fails a list-only option check on empty test folders, NYX uses individual copies. Once a real transfer begins, errors stop the operation. These are conservative limits. Actual performance depends on the files, hardware and verification time.
-- Robocopy receives explicit names and writes only to an empty temporary directory in the destination. It never mirrors, moves or deletes source files. Two retries with a one-second delay are allowed. NYX checks the exact list, source metadata, file sizes and SHA-256 before publishing a batch. A failure stops the transfer. The next run verifies completed files and recopies unfinished files from the beginning.
-- The summary includes copying and verification. It excludes the separate profile export, Git library import, package installation and build. These operations keep their own validation rules.
+The preview counts new large files by byte size across the selected models, checkpoints, datasets and other approved files. Extensions and hardware names have no role in this count. Between successive new large files in the same transfer, NYX asks Windows to flush the volume and send ReTrim requests to the SSD holding the previous verified file. Small files and reused files do not trigger either command. There is no scheduled sleep or final maintenance pass.
+
+Storage maintenance affects the whole destination volume. It needs a recognized, healthy local SSD and sufficient permissions. Setup reports skips and failed commands and continues file verification without asking for elevation. Windows can flush its file system cache and notify the drive about unused space. Neither command guarantees that the SSD's internal write cache has reset. The transfer time includes verification and storage operations.
+
+Optional environment variables override the defaults in `standalone/transfer.json` for one installer process. Use positive whole numbers. No setup changes are needed for the defaults.
+
+| Setting | Purpose | Default |
+| --- | --- | --- |
+| `NYX_SSD_MIN_MIB` | Minimum size for counting a new large file | 512 MiB |
+| `NYX_COPY_BUFFER_MIB` | Maximum size of each read | 8 MiB |
+| `NYX_SSD_TIMEOUT_SECONDS` | Time limit for the Windows storage helper per gap | 120 seconds |
+
+The profile export, Git library, packages and build retain their own validation rules and timings.
 
 ## NYX Studio updates
 

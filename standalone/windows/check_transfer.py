@@ -1,91 +1,54 @@
-"""Real Windows transport check. Run explicitly on disposable data, never during user setup."""
-from dataclasses import replace
-from pathlib import Path
+"""Exercise the Windows copy path on disposable data without servicing the CI host."""
+import hashlib
 import os
-import shutil
-from statistics import median
+from pathlib import Path
 import tempfile
-import time
+from unittest.mock import patch
 
 from standalone import install, transfer
 
 
-def compare(root, exe, device, sources):
-    before = {p: install.sha(p) for p in sources}
-    timings = {"individual": [], "robocopy": []}
-    for trial in range(3):
-        order = tuple(timings) if trial % 2 == 0 else tuple(reversed(timings))
-        for method in order:
-            with tempfile.TemporaryDirectory(dir=root) as destination:
-                items = [transfer.File(p, Path(destination) / p.name, transfer.stamp(p)) for p in sources]
-                started = time.perf_counter()
-                if method == "individual":
-                    for item in items:
-                        transfer.publish(item.source, item.target, item.expected)
-                else:
-                    transfer.copy_batch(exe, items, device)
-                timings[method].append(time.perf_counter() - started)
-                assert set(Path(destination).iterdir()) == {item.target for item in items}
-                for item in items:
-                    assert install.sha(item.target) == before[item.source]
-                    try:
-                        Path(str(item.target) + ":nyx-test").read_bytes()
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        raise AssertionError("An alternate stream was copied")
-    for p in sources:
-        assert install.sha(p) == before[p]
-    for name, samples in timings.items():
-        print(f"NYX timing | {len(sources)} file(s) | {name} | verified median {median(samples):.3f}s "
-              f"| runs {[round(n, 3) for n in samples]}", flush=True)
-
-
 def main():
     if os.name != "nt":
-        raise SystemExit("Run on Windows with the system Robocopy.")
-    system = transfer.system_directory()
-    exe = system / "robocopy.exe"
-    assert exe.is_file()
+        raise SystemExit("Run on Windows to check alternate data streams and publication.")
     with tempfile.TemporaryDirectory(prefix="NYX transfer ") as tmp:
         root = Path(tmp).resolve()
-        source, target = root / "previous [1]", root / "NYX"
+        source, target = root / "previous [1]", root / "new folder"
         source.mkdir()
         target.mkdir()
-        device = transfer.storage(system, source, target)
-        assert device.same_disk and device.free_mib > 0
-        assert transfer.supports_options(exe, target, ["/J", "/MT:2"])
-        print("NYX | Measured host", device, flush=True)
-        # Exercise /J, non-aligned final bytes, spaces, NTFS alternate streams and exclusion.
         excluded = source / "unselected.txt"
         excluded.write_text("must stay here")
-        model = source / "large [1] mixed name.bin"
+        model = source / "large [1] mixed name.gguf"
+        digest = hashlib.sha256()
         with model.open("wb") as stream:
             for _ in range(512):
-                stream.write(os.urandom(transfer.MIB))
+                block = os.urandom(transfer.MIB)
+                stream.write(block)
+                digest.update(block)
             stream.write(b"tail")
-        Path(str(model) + ":nyx-test").write_bytes(b"not part of the payload")
-        assert Path(str(model) + ":nyx-test").read_bytes() == b"not part of the payload"
-        # Exercise the low-memory branch without consuming the runner's available RAM.
-        print("NYX | Comparing 512 MiB + tail, /J with a 1536 MiB memory budget.")
-        compare(root, exe, replace(device, free_mib=1536), [model])
-        # A hosted runner may hide media type. Exercise actual /MT separately regardless.
-        dataset = Path(__file__).resolve().parents[2] / "studio/backend/tests/data/plan_vs_answer.jsonl"
-        files = [source / f"batch {i:03d}.jsonl" for i in range(64)]
-        payload = dataset.read_bytes() * 9
-        for path in files:
-            path.write_bytes(payload)
-        print("NYX | Comparing 64 datasets with two copy streams.")
-        compare(root, exe, transfer.Storage(4, 8192, "NVMe", "NVMe", True), files)
-        selection = {target / p.name: (p, transfer.stamp(p)) for p in [model, *files]}
-        transfer.transfer(source, target, selection)
-        assert set(target.iterdir()) == set(selection)
-        assert not (target / excluded.name).exists()
-        before = {p: transfer.stamp(p) for p in selection}
-        transfer.transfer(source, target, selection)
-        assert before == {p: transfer.stamp(p) for p in selection}
+            digest.update(b"tail")
+        Path(str(model) + ":nyx-test").write_bytes(b"private alternate data")
+        records = source / "small.json"
+        records.write_bytes(b"{}")
+        weights = source / "custom.safetensors"
+        weights.write_bytes(os.urandom(transfer.MIB))
+        selection = {target / p.name: (p, transfer.stamp(p)) for p in (model, records, weights)}
+        with patch.dict(os.environ, NYX_SSD_MIN_MIB="1"), patch.object(transfer, "maintain_ssd", return_value=2) as gap:
+            transfer.settings.cache_clear()
+            transfer.transfer(source, target, selection)
+            gap.assert_called_once_with(target / model.name)
+            assert set(target.iterdir()) == set(selection)
+            assert install.sha(target / model.name) == digest.digest() == install.sha(model)
+            assert (target / records.name).read_bytes() == records.read_bytes()
+            assert install.sha(target / weights.name) == install.sha(weights)
+            assert not Path(str(target / model.name) + ":nyx-test").exists()
+            assert Path(str(model) + ":nyx-test").read_bytes() == b"private alternate data"
+            before = {p: transfer.stamp(p) for p in selection}
+            transfer.transfer(source, target, selection)
+            assert before == {p: transfer.stamp(p) for p in selection}
+            gap.assert_called_once()
         assert excluded.read_text() == "must stay here"
-        print("PASS system Robocopy, /J, /MT, file allowlist, no alternate streams and verified resume.")
+        print("PASS streaming copy, verified resume, selection and alternate stream exclusion.")
 
 
 if __name__ == "__main__":

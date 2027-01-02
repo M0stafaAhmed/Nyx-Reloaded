@@ -1,9 +1,10 @@
-"""Transport only the immutable file list approved by the NYX migration planner."""
+"""Copy only files approved by setup. Publish each file after a separate SHA-256 check."""
 from dataclasses import dataclass
+from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import time
@@ -11,75 +12,30 @@ import time
 from standalone import install, legacy_cache
 
 MIB = 1024**2
-MIN_BATCH = 32
-MAX_BATCH = 96
-MIN_LARGE = 512 * MIB
-MIN_BATCH_BYTES = 64 * MIB
-SMALL_LIMIT = 128 * MIB
 
 
 @dataclass(frozen=True)
-class Storage:
-    cpu: int
-    free_mib: int = 0
-    source: str = "Unknown"
-    target: str = "Unknown"
-    same_disk: bool | None = None
-
-    @property
-    def threads(self):
-        if (self.same_disk is None or self.free_mib < 2048 or
-                not {self.source, self.target} <= {"SSD", "NVMe"}):
-            return 1
-        cap = 4 if self.source == self.target == "NVMe" else 2
-        if not self.same_disk:
-            cap *= 2
-        return max(1, min(cap, self.cpu // 2, self.free_mib // 1024))
-
-    @property
-    def large(self):
-        # Reserve unbuffered I/O for files that could put pressure on the file cache.
-        # This is a memory policy, not a promise of higher throughput.
-        if not self.free_mib:
-            return 1024 * MIB
-        return max(MIN_LARGE, min(8192, self.free_mib // 4) * MIB)
-
-    @classmethod
-    def from_report(cls, report, cpu, same_drive):
-        source, target = report["source"], report["target"]
-        a, b = source["number"], target["number"]
-        known = all(type(n) is int and n >= 0 for n in (a, b))
-        same = True if same_drive else (a == b if known else None)
-        media = ("SSD", "HDD", "NVMe", "Unknown")
-        if (source["media"] not in media or target["media"] not in media
-                or type(report["freeMiB"]) is not int or report["freeMiB"] < 0):
-            raise ValueError("Unexpected storage report")
-        return cls(cpu, report["freeMiB"], source["media"], target["media"], same)
+class CopySettings:
+    buffer_bytes: int
+    large_bytes: int
+    timeout_seconds: int
 
 
-def system_directory():
-    if os.name != "nt":
-        return None
-    import ctypes
-    path = ctypes.create_unicode_buffer(32768)
-    length = ctypes.windll.kernel32.GetSystemDirectoryW(path, len(path))
-    return Path(path.value) if 0 < length < len(path) else None
+@cache
+def settings():
+    defaults = json.loads(Path(__file__).with_suffix(".json").read_bytes())
 
+    def positive(key, env):
+        raw = os.environ.get(env, str(defaults[key]))
+        if not raw.isdecimal() or not int(raw):
+            raise ValueError(f"{env} must be a positive integer")
+        return int(raw)
 
-def storage(system, source, target):
-    cpu = os.cpu_count() or 1
-    same = source.drive.casefold() == target.drive.casefold()
-    script = Path(__file__).with_name("windows") / "copy-storage.ps1"
-    try:
-        result = subprocess.run([
-            system / "WindowsPowerShell/v1.0/powershell.exe", "-NoLogo", "-NoProfile",
-            "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script,
-            "-SourceDrive", source.drive[:1], "-TargetDrive", target.drive[:1],
-        ], stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=12)
-        return Storage.from_report(json.loads(result.stdout), cpu, same)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        print("NYX | Storage details unavailable. Using one copy stream.")
-        return Storage(cpu, same_disk=True if same else None)
+    return CopySettings(
+        positive("buffer_mib", "NYX_COPY_BUFFER_MIB") * MIB,
+        positive("large_file_mib", "NYX_SSD_MIN_MIB") * MIB,
+        positive("storage_timeout_seconds", "NYX_SSD_TIMEOUT_SECONDS"),
+    )
 
 
 def direct(path):
@@ -92,6 +48,20 @@ def direct(path):
 def stamp(path):
     info = direct(path).stat()
     return info.st_size, info.st_mtime_ns, info.st_ino
+
+
+def stream_copy(source, staged):
+    """Use the same bytes for writing and hashing. A short write aborts the copy."""
+    digest = hashlib.sha256()
+    block = settings().buffer_bytes
+    with source.open("rb") as reader, staged.open("xb") as writer:
+        while chunk := reader.read(block):
+            if writer.write(chunk) != len(chunk):
+                raise OSError(f"Incomplete write to {staged}")
+            digest.update(chunk)
+        writer.flush()
+        os.fsync(writer.fileno())
+    return digest.digest()
 
 
 @dataclass(frozen=True)
@@ -112,160 +82,78 @@ class File:
         self.check_source()
         if not direct(self.target).exists():
             return True
-        if self.target.is_file() and install.sha(self.source) == install.sha(self.target):
-            self.check_source()
+        if self.source == self.target:
             return False
+        if self.target.is_file() and self.target.stat().st_size == self.size:
+            before = stamp(self.target)
+            if install.sha(self.source) == install.sha(self.target) and stamp(self.target) == before:
+                self.check_source()
+                return False
         raise ValueError(f"Different destination preserved: {self.target}")
 
-    def verify(self, staged):
+    def copy(self):
+        """Stage alongside the destination. Never replace a concurrent arrival."""
         self.check_source()
-        if (not direct(staged).is_file() or staged.stat().st_size != self.size
-                or install.sha(staged) != install.sha(self.source)):
-            raise ValueError(f"Copy verification failed: {self.source}")
-        self.check_source()
-
-    def commit(self, staged):
-        self.check_source()
-        direct(self.target)
-        # Never use replace(). The destination may have appeared during verification.
-        if os.name == "nt":
-            staged.rename(self.target)
-        else:
-            os.link(staged, self.target)
+        parent = direct(self.target.parent)
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".nyx-copy-", dir=direct(parent)) as tmp:
+            stage = Path(tmp)
+            staged = stage / "copy"
+            digest = stream_copy(self.source, staged)
+            self.check_source()
+            if self.size >= settings().large_bytes:
+                print(f"NYX | Checking destination SHA-256 for {self.target.name}.", flush=True)
+            if (not direct(staged).is_file() or staged.stat().st_size != self.size
+                    or install.sha(staged) != digest or list(stage.iterdir()) != [staged]):
+                raise ValueError(f"Copy verification failed: {self.source}")
+            self.check_source()
+            direct(self.target)
+            if os.name == "nt":
+                staged.rename(self.target)
+            else:
+                os.link(staged, self.target)
 
 
 def publish(source, target, expected):
-    """Verified single-file path, also used for receipts and filtered profile exports."""
+    """Single-file imports, receipts and filtered profile exports use the same verifier."""
     item = File(source, target, expected)
-    if not item.needs_copy():
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=direct(target.parent)) as temporary:
-        staged = Path(temporary) / "copy"
-        shutil.copyfile(source, staged)
-        item.verify(staged)
-        item.commit(staged)
+    if item.needs_copy():
+        item.copy()
 
 
-def literal(item):
-    # Robocopy treats filenames as masks. Never pass switches, wildcards or renamed files.
-    name = item.source.name
-    return (name == item.target.name and not name.startswith(("-", "/"))
-            and not any(c in name for c in '*?<>:"|/\\') and not name.endswith((" ", ".")))
+def system_directory():
+    if os.name != "nt":
+        return None
+    import ctypes
+    path = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(path, len(path))
+    return Path(path.value) if 0 < length < len(path) else None
 
 
-def groups(items):
-    """Batch siblings only, even when a legacy directory maps to a new relative path."""
-    folders = {}
-    for item in items:
-        if literal(item):
-            folders.setdefault((item.source.parent, item.target.parent, item.size < SMALL_LIMIT), []).append(item)
-        else:
-            yield [item]
-    for siblings in folders.values():
-        for start in range(0, len(siblings), MAX_BATCH):
-            yield siblings[start:start + MAX_BATCH]
-
-
-def parallel_candidate(batch):
-    return (len(batch) >= MIN_BATCH and all(i.size < SMALL_LIMIT for i in batch)
-            and sum(i.size for i in batch) >= MIN_BATCH_BYTES)
-
-
-def needs_probe(batches):
-    # Don't pay for the PowerShell storage query on a small transfer or resume.
-    if sum(i.size for batch in batches for i in batch) < MIN_LARGE:
-        return False
-    return any(parallel_candidate(batch) or
-               any(i.size >= MIN_LARGE and literal(i) for i in batch) for batch in batches)
-
-
-def robocopy_args(exe, items, stage, device):
-    first = items[0]
-    if not all(literal(item) and item.source.parent == first.source.parent
-               and item.target.parent == first.target.parent for item in items):
-        raise ValueError("Expected a single directory of approved filenames")
-    args = [exe, first.source.parent, stage, *(item.source.name for item in items),
-            "/COPY:DX", "/NODCOPY", "/XJ", "/R:2", "/W:1", "/NP", "/NFL", "/NDL", "/NJH", "/NJS"]
-    if any(item.size >= device.large for item in items):
-        args.append("/J")
-    elif device.threads > 1:
-        args.append(f"/MT:{min(device.threads, len(items))}")
-    return args
-
-
-def supports_options(exe, parent, options):
-    """Check the installed Robocopy's switch support without touching the source."""
+def maintain_ssd(destination):
+    """Attempt optional volume maintenance without elevation or a fallback volume."""
+    system = system_directory()
+    if system is None:
+        print("NYX | SSD maintenance skipped. Windows storage commands unavailable.")
+        return 0
+    script = Path(__file__).with_name("windows") / "copy-storage.ps1"
     try:
-        with tempfile.TemporaryDirectory(dir=direct(parent)) as folder:
-            src, dst = Path(folder) / "from", Path(folder) / "to"
-            src.mkdir()
-            dst.mkdir()
-            probe = File(src / "probe.bin", dst / "probe.bin", (0, 0, 0))
-            # /L lists only. Test the actual flags, including /COPY:DX for stream exclusion.
-            args = robocopy_args(exe, [probe], dst, Storage(1))
-            for option in options:
-                result = subprocess.run([*args, option, "/L"], timeout=10,
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.STDOUT)
-                if not 0 <= result.returncode < 8:
-                    return False
-            return True
-    except (OSError, subprocess.SubprocessError):
-        return False
+        result = subprocess.run([
+            system / "WindowsPowerShell/v1.0/powershell.exe", "-NoLogo", "-NoProfile",
+            "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script,
+            "-DestinationFile", destination,
+        ], stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=settings().timeout_seconds)
+        report = json.loads(result.stdout)
+        flush, trim, reason = report["flush"], report["retrim"], report["reason"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        print(f"NYX | SSD maintenance unconfirmed ({type(error).__name__}). Continuing verified copy.")
+        return 0
+    print(f"NYX | Volume flush {flush} | ReTrim {trim} | {reason}".rstrip(" |"), flush=True)
+    return (flush == "ok") + (trim == "ok")
 
 
-def run_robocopy(args):
-    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.STDOUT) as process:
-        try:
-            started = time.monotonic()
-            while True:
-                try:
-                    code = process.wait(timeout=15)
-                    break
-                except subprocess.TimeoutExpired:
-                    print(f"NYX | Robocopy still copying ({time.monotonic()-started:.0f}s).", flush=True)
-        except BaseException:
-            process.kill()
-            process.wait()
-            raise
-    # Even a successful exit does not prove that every selected file arrived.
-    if not 0 <= code < 8:
-        raise OSError(f"Robocopy exit {code} in {args[1]}. Check free space and file access, then retry.")
-
-
-def copy_batch(exe, items, device):
-    parent = direct(items[0].target.parent)
-    parent.mkdir(parents=True, exist_ok=True)
-    for item in items:
-        item.check_source()
-    with tempfile.TemporaryDirectory(prefix=".nyx-copy-", dir=direct(parent)) as tmp:
-        stage = Path(tmp)
-        args = robocopy_args(exe, items, stage, device)
-        if len(subprocess.list2cmdline(args).encode("utf-16-le")) > 60000:
-            if len(items) == 1:
-                raise ValueError("Copy paths exceed the Windows command length limit")
-            mid = len(items) // 2
-            copy_batch(exe, items[:mid], device)
-            copy_batch(exe, items[mid:], device)
-            return
-        flags = " ".join(x for x in args if isinstance(x, str) and x.startswith(("/J", "/MT:")))
-        label = items[0].source.name if len(items) == 1 else f"{len(items)} files"
-        print(f"NYX | Robocopy {flags or 'single stream'} | {label} | "
-              f"{sum(i.size for i in items)/MIB:.1f} MiB", flush=True)
-        run_robocopy(args)
-        if {p.name for p in stage.iterdir()} != {item.source.name for item in items}:
-            raise ValueError("Robocopy output differs from the approved file list. No batch files published.")
-        print(f"NYX | Checking SHA-256 for {label}.", flush=True)
-        for item in items:
-            item.verify(stage / item.source.name)
-        for item in items:
-            item.commit(stage / item.source.name)
-
-
-def transfer(source, target, files):
-    """COPY and DATA have the same filtered payload. Package reuse is a separate step."""
+def transfer(source, target, files, *, previous_large=None):
+    """Validate the whole selection before writing. Skip previously verified copies."""
     started = time.monotonic()
     pending = []
     for dest, (src, info) in files.items():
@@ -274,49 +162,27 @@ def transfer(source, target, files):
         item = File(src, dest, info)
         if item.needs_copy():
             pending.append(item)
-    batches = list(groups(pending))
-    system = system_directory()
-    exe = system / "robocopy.exe" if system else None
-    device = None
-    if exe and exe.is_file() and needs_probe(batches):
-        print("NYX | Checking source and destination disks, CPU and available memory.", flush=True)
-        device = storage(system, source, target)
-        relation = {True: "same disk", False: "separate disks", None: "disk mapping unknown"}
-        print(f"NYX | {device.source} -> {device.target}, {relation[device.same_disk]} | "
-              f"{device.cpu} logical CPUs | free RAM: {device.free_mib or 'unknown'} MiB | "
-              f"up to {device.threads} small-file streams | /J from {device.large//MIB} MiB", flush=True)
-        options = []
-        if any(item.size >= device.large and literal(item) for item in pending):
-            options.append("/J")
-        if device.threads > 1 and any(map(parallel_candidate, batches)):
-            options.append(f"/MT:{device.threads}")
-        if not options:
-            print("NYX | Using verified individual copies for this disk and workload.")
-            device = None
-        elif not supports_options(exe, target, options):
-            print("NYX | Robocopy option check unavailable. Using verified individual copies.")
-            device = None
-    else:
-        print("NYX | Using verified individual copies (small selection or Robocopy unavailable).")
-    copied = 0
-    for batch in batches:
-        small = []
-        for item in batch:
-            if device and literal(item) and item.size >= device.large:
-                copy_batch(exe, [item], device)
-                copied += 1
-            else:
-                small.append(item)
-        if device and device.threads > 1 and parallel_candidate(small):
-            copy_batch(exe, small, device)
-            copied += len(small)
-        else:
-            for item in small:
-                if item.size >= SMALL_LIMIT:
-                    print(f"NYX | Copying and checking {item.source.name} | {item.size/MIB:.1f} MiB", flush=True)
-                publish(item.source, item.target, item.expected)
-                copied += 1
-        print(f"NYX | Verified {copied}/{len(pending)} new files.", flush=True)
+
+    limit = settings().large_bytes
+    large_count = sum(item.size >= limit for item in pending)
+    print(f"NYX | Streaming SHA-256. {large_count} new files at least {limit//MIB} MiB.", flush=True)
+    gaps = succeeded = 0
+    for index, item in enumerate(pending, 1):
+        large = item.size >= limit
+        if large and previous_large is not None:
+            gaps += 1
+            print("NYX | Checking the destination SSD between large copies.", flush=True)
+            succeeded += maintain_ssd(direct(previous_large))
+        print(f"NYX | [{index}/{len(pending)}] Copy + SHA-256 | "
+              f"{item.source.name} | {item.size/MIB:.1f} MiB", flush=True)
+        item.copy()
+        if large:
+            previous_large = item.target
+        print(f"NYX | Verified {index}/{len(pending)} new files.", flush=True)
+    if gaps:
+        print(f"NYX | SSD commands succeeded: {succeeded}/{2*gaps} across {gaps} gaps.", flush=True)
     print(f"NYX | File transfer and verification complete in {time.monotonic()-started:.1f}s. "
           f"Copied {sum(i.size for i in pending)/MIB:.1f} MiB. Reused {len(files)-len(pending)} verified files.",
           flush=True)
+    # Manual setup can continue the same transfer with a separate checkpoint folder.
+    return previous_large
