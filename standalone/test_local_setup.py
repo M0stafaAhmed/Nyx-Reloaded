@@ -391,7 +391,8 @@ class LocalSetup(unittest.TestCase):
         self.assertEqual((cfg["root"], cfg["port"], cfg["llamaBackend"]), (str(self.new), 8899, "CUDA"))
         self.assertEqual((self.new / SAMPLE_MODEL).read_bytes(), self.prometheus.read_bytes())
         self.assertEqual(snapshot(self.old), before)
-        self.assertIn(str(self.new / "models"), str(self.log.call_args_list))
+        # Compare the displayed path, not the escaped repr of a Windows mock call.
+        self.log.assert_any_call(f"NYX | Put your .gguf files directly in {self.new / 'models'}. Choose the model in NYX.")
 
     def test_no_args_fresh_can_opt_in_to_vulkan_and_change_port(self):
         with patch.object(discovery, "search", side_effect=AssertionError("unexpected disk scan")):
