@@ -1,0 +1,33 @@
+name: NYX Windows setup
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nyx-windows-setup.yml'
+      - 'Restore-NYX.ps1'
+      - 'Install-NYX.ps1'
+      - 'standalone/windows/**'
+      - 'standalone/discovery.py'
+      - 'standalone/local_setup.py'
+      - 'standalone/install.py'
+      - 'standalone/legacy_cache.py'
+      - 'standalone/test_local_setup.py'
+      - 'standalone/test_legacy_cache.py'
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Test Windows PowerShell entry point
+        shell: powershell
+        run: .\standalone\windows\test-local-setup.ps1
+      - name: Test file discovery, safe copying, profiles and package reuse
+        run: python -B -m unittest -v standalone.test_local_setup standalone.test_legacy_cache standalone.test_profile_transfer

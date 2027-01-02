@@ -141,7 +141,7 @@ def import_library(source, target):
         staged.rename(target)
 
 
-def setup_data(root, previous):
+def create_layout(root):
     direct(root)
     if root == root.parent or root.is_relative_to(ROOT):
         raise ValueError("Keep NYX data outside the source tree in its own folder.")
@@ -156,6 +156,11 @@ def setup_data(root, previous):
                       root / "logs", root / "backups", root / "runtime"):
         direct(directory).mkdir(parents=True, exist_ok=True)
     direct(library)
+    return library, models, outputs
+
+
+def setup_data(root, previous):
+    library, models, outputs = create_layout(root)
     pack = None
     if not previous.get("checkpoint"):
         pack = folder("NYX private transfer folder [Enter for individual files or a fresh setup]: ")
@@ -200,36 +205,97 @@ def setup_data(root, previous):
 
 
 def main():
+    from standalone.update_channel import UpdateError, exclusive
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int)
     parser.add_argument("--github-release")
     parser.add_argument("--public-data", action="store_true")
+    parser.add_argument("--mode", choices=("auto", "migrate", "fresh", "manual", "github"), default="auto")
+    parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--search-root", type=Path)
+    parser.add_argument("--data-root", type=Path)
+    parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
     direct(BASE)
     previous = json.loads(direct(CONFIG).read_bytes()) if CONFIG.exists() else {}
-    port = check_port(args.port) if args.port is not None else ask_port(previous.get("port", 8899))
+    if args.github_release and (args.mode not in ("github", "auto") or args.source_root or args.search_root):
+        parser.error("Choose either a GitHub restore or a local setup.")
+    mode = "github" if args.github_release else args.mode
+    if args.search_root and args.source_root:
+        parser.error("Choose a search location or an exact old folder, not both.")
+    if args.plan or args.search_root:
+        if mode not in ("auto", "migrate"):
+            parser.error("Plan and search are for local migrations.")
+        mode = "migrate"
+    if args.plan:
+        return configure(args, mode, previous)
+    tools = direct(ROOT / ".nyx-tools")
+    tools.mkdir(exist_ok=True)
+    try:
+        with exclusive(tools / "setup.lock"):
+            if (json.loads(direct(CONFIG).read_bytes()) if CONFIG.exists() else {}) != previous:
+                raise ValueError("Installation changed. Check the current installation before retrying.")
+            configure(args, mode, previous)
+    except UpdateError as exc:
+        raise ValueError("Another setup is active. Finish it before retrying.") from exc
+
+
+def configure(args, mode, previous):
+    from standalone import local_setup
+
     if previous:
         root = Path(previous["root"])
+        if (args.data_root and args.data_root != root) or args.source_root or mode in ("migrate", "fresh"):
+            raise ValueError("Installed checkout preserved. Start with an empty NYX folder for a new installation.")
+        if mode == "auto":
+            mode = "manual"
     else:
         default = Path("D:/NYX") if Path("D:/").is_dir() else Path.home() / "NYX"
-        root = folder(f"NYX data folder [{default}]: ") or default
+        root = args.data_root or folder(f"NYX data folder [{default}]: ") or default
+    local_setup.check_root(root)
     print(f"NYX | Data location: {root}")
+    mode, source = local_setup.select(root, mode, args.source_root, args.search_root)
+    if mode != "migrate" and (root / local_setup.MARKER).exists():
+        raise ValueError("A local copy is incomplete. Resume that copy or choose an empty destination.")
+    if not args.plan:
+        port = check_port(args.port) if args.port is not None else ask_port(previous.get("port", 8899))
     receipt = {}
-    if args.github_release:
+    seed = None
+    if mode == "migrate":
+        settings, seed = local_setup.prepare(root, source, receipt, preview=args.plan)
+        if args.plan:
+            print("NYX | Preview complete. No data copied and no application built.")
+            return
+        if seed:
+            local_setup.seed_runtime_archives(seed)
+    elif mode == "fresh":
+        local_setup.check_target(root)
+        create_layout(root)
+        settings = dict(root=str(root), checkpoint=None, portableLlama=True)
+        print("NYX | Fresh installation. Guided chat is off until you add a library and checkpoint.")
+    elif mode == "github":
         from standalone.github_restore import restore
-        requested = args.github_release
+        requested = args.github_release or "latest"
+        if not args.github_release:
+            print("NYX | Public backup includes published chat history and settings.")
+            if input("Type RESTORE to download this backup: ").strip().upper() != "RESTORE":
+                raise ValueError("Cancelled before download.")
+            args.public_data = True
         if requested == "latest" and previous.get("backup_tag"):
             requested = previous["backup_tag"]
             print("NYX | Keeping installed backup", requested, "Use a fresh data root for a different snapshot.")
         checkpoint = restore(root, requested, receipt=receipt, public=args.public_data)
         previous = dict(previous, checkpoint=checkpoint, backup_tag=receipt["tag"])
-    settings = setup_data(root, previous)
+        settings = setup_data(root, previous)
+    else:
+        settings = setup_data(root, previous)
     if "backup_tag" in previous:
         settings["backup_tag"] = previous["backup_tag"]
     os.environ.setdefault("GOMAXPROCS", "2")
     os.environ.setdefault("GOMEMLIMIT", "2600MiB")
     os.environ.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
-    build.main(installer=True)
+    build.main(installer=True, seed=seed)
     if "profile" in receipt:
         python = build.cuda_python() if os.name == "nt" else build.PYTHON
         subprocess.run([python, "-I", "-B", ROOT / "standalone/profile_transfer.py",
@@ -238,6 +304,8 @@ def main():
     with tempfile.NamedTemporaryFile(mode="w", dir=BASE, delete=False, encoding="utf8") as tmp:
         json.dump(dict(port=port, **settings), tmp, indent=2)
     Path(tmp.name).replace(CONFIG)
+    if mode == "migrate":
+        direct(root / local_setup.MARKER).unlink()
     if "tag" in receipt:
         lock = direct(root / ".nyx-restore-v2.tag")
         if lock.is_file() and lock.read_text(encoding="ascii").strip() == receipt["tag"]:

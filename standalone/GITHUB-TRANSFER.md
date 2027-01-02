@@ -37,7 +37,7 @@ Without `-ChatProfile`, the first profile containing studio.db in the search ord
 
 ## New Windows PC
 
-Run the current `Restore-NYX.ps1` from the public NYX repository, outside the target folder. With no arguments it checks out the tip of `main`, configures fast-forward updates and uses port 8899. The source goes under `D:\NYX\source\NYX-Windows` (or the user profile if D: is absent). Use `-Revision` or `-Tag` only for an intentional version override on a fresh install.
+Run the current `.\Restore-NYX.ps1 -Mode GitHub` from the public NYX repository, outside the target folder. It checks out the tip of `main`, configures fast-forward updates and uses port 8899. The source goes under `D:\NYX\source\NYX-Windows` (or the user profile if D: is absent). Use `-Revision` or `-Tag` only for an intentional version override on a fresh install. Running without arguments opens the [installation menu](INSTALL.md#copy-from-an-older-installation).
 
 The installer checks published releases in descending publication order. It skips drafts, prereleases, unrelated tags and incompatible or incomplete v2 manifests and reports rejected v2 candidates. Each part must have the expected size, upload state and digest. The full download and each reconstructed file are checked before copying. A failed transfer stops the restore. Retry with the same data folder to use the recorded revision and tag, even if a new release appeared meanwhile. A completed installation keeps its selected backup and local messages. To restore a different snapshot, use a fresh checkout and data directory.
 

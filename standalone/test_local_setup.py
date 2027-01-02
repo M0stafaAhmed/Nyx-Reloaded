@@ -1,0 +1,267 @@
+"""Exercise the production search, local Git transfer and data copy on disposable disks."""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from standalone import discovery, install, local_setup as local, profile_transfer as profiles
+
+
+def write(path, data=b"content"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def snapshot(folder):
+    return {p.relative_to(folder): (p.stat().st_mtime_ns, p.read_bytes())
+            for p in folder.rglob("*") if p.is_file()}
+
+
+class LocalSetup(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.disk = Path(tmp.name).resolve()
+        self.old = self.disk / "some folder/other names/2026 archive [1]"
+        self.new = self.disk / "NYX"
+        self.checkout = self.new / "source/NYX-Windows"
+        self.source = self.old / "source/renamed checkout/.nyx"
+        self.profile = self.old / local.PROFILE
+        self.prometheus = write(self.old / local.MODEL, b"GGUF-sample")
+        self.log = self.enterContext(patch("builtins.print"))
+        self.enterContext(patch.object(install, "ROOT", self.checkout))
+
+    def populate(self):
+        write(self.source / "install.json", json.dumps(
+            {"root": str(self.new), "checkpoint": "New B20K"}).encode())
+        write(self.source / "venv-cu126/pyvenv.cfg")
+        write(self.old / "decision/datasets/train.jsonl")
+        write(self.old / "decision/datasets/token.txt", b"excluded")
+        write(self.old / "decision/models/model.safetensors")
+        write(self.old / "decision/models/config.json", b"{}")
+        write(self.old / "decision/checkpoints/custom/step.safetensors")
+        write(self.old / "decision/checkpoints/custom/unsafe.pkl")
+        write(self.profile / "assets/datasets/uploads/valid.jsonl")
+        write(self.profile / "outputs/broken/model.safetensors")
+        for name in ("V11", "New B20K", "Other B5K"):
+            run = self.profile / "outputs" / name
+            for f in install.CLEF:
+                write(run / f, b"{}" if f.endswith(".json") else b"weights")
+            write(run / "script.py", b"excluded")
+        write(self.profile / "auth/auth.db", b"excluded")
+        with closing(sqlite3.connect(self.profile / "studio.db")) as db:
+            db.executescript("""
+                CREATE TABLE chat_threads(id TEXT, title TEXT);
+                CREATE TABLE chat_messages(id TEXT, content_json TEXT);
+                CREATE TABLE chat_settings(key TEXT, value_json TEXT);
+                CREATE TABLE app_settings(key TEXT, value_json TEXT);
+                INSERT INTO chat_threads VALUES ('id', 'old message');
+                INSERT INTO chat_messages VALUES ('m', '["hello"]');
+                INSERT INTO app_settings VALUES ('auth','"excluded"');
+            """)
+
+    def test_reverse_search_groups_by_root_not_drive_or_configured_path(self):
+        self.populate()
+        second = self.disk / "second/archive"
+        write(second / "data/studio/studio.db")
+        write(second / "data/studio/outputs/same/joint_head.safetensors")
+        write(second / "data/studio/outputs/same/model.safetensors")
+        write(self.new / local.MODEL)
+        write(self.disk / "not-nyx/model.safetensors")
+        write(self.disk / "not-nyx/studio.db")
+        write(self.disk / "not-nyx/Prometheus.gguf")
+        write(self.disk / "projects/sample/node_modules/hidden" / local.MODEL)
+        before = snapshot(self.disk)
+        found = discovery.search(self.new, self.checkout, self.disk)
+        self.assertEqual([item.root for item in found], [self.old, second])
+        self.assertEqual(found[0].hits, {"Prometheus", "Decision base", "profile", "checkpoints", "datasets",
+                                        "installer", "Python environment", "training checkpoints"})
+        self.assertEqual(found[1].hits, {"profile", "checkpoints"})
+        with patch("builtins.input", side_effect=["1", "2"]):
+            self.assertEqual(local.select(self.new, "auto", search=self.disk), ("migrate", second))
+        self.assertEqual(snapshot(self.disk), before)
+
+    def test_independent_nested_evidence_requires_a_matching_file(self):
+        uploads = self.disk / "machine A"
+        training = self.disk / "machine B"
+        datasets = self.disk / "machine C"
+        write(uploads / "data/studio/assets/datasets/uploads/A/part-1.jsonl")
+        write(training / "decision/checkpoints/run/epoch/model.safetensors")
+        write(datasets / "decision/datasets/5k/train/data.parquet")
+        write(self.disk / "stray/uploads/1.jsonl")
+        write(self.disk / "unrelated/decision/datasets/secret.txt")
+        write(self.disk / "empty/decision/checkpoints/nested/junk.exe")
+        hits = discovery.search(self.new, self.checkout, self.disk)
+        self.assertEqual({hit.root: hit.hits for hit in hits}, {
+            self.old: {"Prometheus"}, uploads: {"datasets"},
+            training: {"training checkpoints"}, datasets: {"datasets"}})
+
+    def test_no_following_links_and_no_combining_profiles(self):
+        self.populate()
+        write(self.old / "data/studio/outputs/other/model.safetensors")
+        with patch("builtins.input", return_value="2"):
+            plan = local.inspect(self.old, self.new)
+        self.assertEqual(plan.profile, Path("data/studio"))
+        self.assertFalse(plan.database)
+        self.assertFalse(plan.runs)
+        try:
+            (self.disk / "linked").symlink_to(self.old, target_is_directory=True)
+            (self.old / "decision/datasets/link.txt").symlink_to(self.prometheus)
+        except OSError:
+            self.skipTest("Symlinks unavailable")
+        self.assertEqual([x.root for x in discovery.search(self.new, self.checkout, self.disk)], [self.old])
+        with self.assertRaises(ValueError):
+            local.inspect(self.old, self.new, local.PROFILE)
+
+    def test_plan_cancel_space_and_overlap_never_copy(self):
+        self.populate()
+        before = snapshot(self.disk)
+        self.assertEqual(local.prepare(self.new, self.old, {}, preview=True), (None, None))
+        with patch("builtins.input", return_value=""), self.assertRaisesRegex(ValueError, "Cancelled"):
+            local.prepare(self.new, self.old, {})
+        with patch.object(local.shutil, "disk_usage") as usage:
+            usage.return_value.free = 0
+            with self.assertRaisesRegex(ValueError, "space"):
+                local.prepare(self.new, self.old, {}, preview=True)
+        for dest in (self.old, self.old / "inside", self.disk):
+            with self.assertRaises(ValueError):
+                local.inspect(self.old, dest)
+        self.assertEqual(snapshot(self.disk), before)
+
+    def test_tool_archive_must_match_new_pin(self):
+        name = "llama.zip"
+        archive = write(self.source.parent / ".nyx-tools/downloads" / name, b"known")
+        dst = self.checkout / ".nyx-tools/downloads" / name
+        pin = {"url": "https://example.invalid/llama.zip", "sha256": install.sha(archive).hex()}
+        write(self.checkout / "standalone/windows/tools.json", json.dumps({"llama": pin}).encode())
+        archive.write_bytes(b"changed")
+        local.seed_runtime_archives(self.old)
+        self.assertFalse(dst.exists())
+        archive.write_bytes(b"known")
+        local.seed_runtime_archives(self.old)
+        self.assertEqual(dst.read_bytes(), b"known")
+        self.assertNotEqual(dst.stat().st_ino, archive.stat().st_ino)
+
+    def test_changed_sources_and_empty_scans(self):
+        empty = self.disk / "empty"
+        empty.mkdir()
+        self.assertEqual(discovery.search(self.new, self.checkout, empty), [])
+        plan = local.inspect(self.old, self.new)
+        self.prometheus.write_bytes(b"GGUF-changed")
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            local.apply(plan, None, {})
+        self.assertFalse((self.new / local.MODEL).exists())
+
+    def test_migration_copies_pinned_library_and_all_complete_runs(self):
+        self.populate()
+        repo = self.old / local.LIBRARY
+        write(repo / "file.txt", b"pinned")
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+        git("init", "-q")
+        git("add", "file.txt")
+        git("-c", "user.name=NYX", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgSign=false", "commit", "-qm", "local")
+        rev = git("rev-parse", "HEAD")
+        write(repo / "file.txt", b"unpublished")
+        before = snapshot(self.old)
+        receipt = {}
+        with patch.object(install, "REV", rev), patch.object(install, "catalog_files", return_value=(None, [])), \
+             patch.object(local.github_restore, "ensure_library", side_effect=AssertionError("network")), \
+             patch("builtins.input", return_value="COPY"):
+            settings, seed = local.prepare(self.new, self.old, receipt)
+            again, _ = local.prepare(self.new, self.old, {})
+        self.assertEqual(settings, again)
+        self.assertEqual(seed, self.old)
+        self.assertEqual(settings["checkpoint"], "New B20K")
+        self.assertEqual((self.new / local.LIBRARY / "file.txt").read_bytes(), b"pinned")
+        self.assertEqual((self.new / local.MODEL).read_bytes(), self.prometheus.read_bytes())
+        target = self.new / local.PROFILE
+        self.assertEqual(sorted(p.name for p in (target / "outputs").iterdir()), ["New B20K", "Other B5K", "V11"])
+        self.assertFalse(list(target.rglob("script.py")))
+        self.assertTrue((self.new / "decision/checkpoints/custom/step.safetensors").is_file())
+        self.assertFalse(list(self.new.rglob("unsafe.pkl")))
+        self.assertFalse(list(self.new.rglob("token.txt")))
+        self.assertFalse((target / "auth").exists())
+        self.assertFalse((target / "studio.db").exists())
+        portable = self.new / profiles.KEY
+        self.assertIn("old message", portable.read_text())
+        self.assertNotIn("excluded", portable.read_text())
+        self.assertEqual(install.sha(portable).hex(), receipt["profile"])
+        self.assertEqual(snapshot(self.old), before)
+
+    def test_incomplete_copy_can_retry_but_never_overwrite_or_mix(self):
+        before = snapshot(self.old)
+        with patch("builtins.input", return_value="DATA"), patch.object(local.shutil, "copyfile") as copy:
+            def interrupt(src, dst):
+                if src == self.prometheus:
+                    dst.write_bytes(b"partial")
+                    raise OSError("disk error")
+                dst.write_bytes(src.read_bytes())
+            copy.side_effect = interrupt
+            with self.assertRaisesRegex(OSError, "disk error"):
+                local.prepare(self.new, self.old, {})
+        self.assertFalse((self.new / local.MODEL).exists())
+        other = self.disk / "other"
+        write(other / local.MODEL, b"GGUF-other")
+        with patch("builtins.input", return_value="DATA"):
+            with self.assertRaisesRegex(ValueError, "Different source"):
+                local.prepare(self.new, other, {})
+            settings, seed = local.prepare(self.new, self.old, {})
+            self.assertIsNone(seed)
+            self.assertIsNone(settings["checkpoint"])
+            write(self.new / local.MODEL, b"GGUF-new")
+            with self.assertRaisesRegex(ValueError, "preserved"):
+                local.prepare(self.new, self.old, {})
+        self.assertEqual((self.new / local.MODEL).read_bytes(), b"GGUF-new")
+        self.assertEqual(snapshot(self.old), before)
+
+    def run_setup(self, *options, answers=()):
+        base = self.checkout / ".nyx"
+        base.mkdir(parents=True, exist_ok=True)
+        write(self.checkout / "standalone/windows/tools.json", b"{}")
+        with patch.object(install, "BASE", base), patch.object(install, "CONFIG", base / "install.json"), \
+             patch.object(install, "check_port", return_value=8899), patch.object(install.build, "main") as build, \
+             patch.object(sys, "argv", ["install.py", "--data-root", str(self.new), "--port", "8899", *options]), \
+             patch("builtins.input", side_effect=answers):
+            install.main()
+            return build
+
+    def test_modes_preview_first_build_and_protected_rerun(self):
+        build = self.run_setup("--plan", "--search-root", str(self.disk), answers=["1"])
+        build.assert_not_called()
+        self.assertFalse((self.new / local.MODEL).exists())
+        build = self.run_setup("--mode", "migrate", "--source-root", str(self.old), answers=["COPY"])
+        build.assert_called_once_with(installer=True, seed=self.old)
+        self.assertFalse((self.new / local.MARKER).exists())
+        self.assertTrue((self.new / local.MODEL).is_file())
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            self.run_setup("--mode", "fresh")
+
+    def test_fresh_skips_personal_import_and_preserves_live_data(self):
+        with patch.object(discovery, "search", side_effect=AssertionError("scan")), \
+             patch.object(local.github_restore, "restore", side_effect=AssertionError("network")):
+            self.run_setup(answers=["2"]).assert_called_once_with(installer=True, seed=None)
+        self.assertFalse((self.new / local.MODEL).exists())
+        protected = write(self.disk / "live/data/nyx/studio.db", b"existing")
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            local.check_target(self.disk / "live")
+        self.assertEqual(protected.read_bytes(), b"existing")
+
+    def test_explicit_github_stays_separate_from_local_selection(self):
+        with patch.object(discovery, "search", side_effect=AssertionError("unexpected scan")), \
+                patch.object(local.github_restore, "restore") as restore, \
+                patch.object(install, "setup_data", return_value={"root": str(self.new)}):
+            def respond(root, tag, *, receipt, public):
+                self.assertEqual((root, tag, public), (self.new, "latest", True))
+                receipt["tag"] = "selected"
+                return "B1K"
+            restore.side_effect = respond
+            self.run_setup("--github-release", "latest", "--public-data")
+            restore.assert_called_once()

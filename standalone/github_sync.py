@@ -39,17 +39,22 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def allowed(name):
-    if name == profile_transfer.KEY:
-        return True
+def safe_data_name(name):
     parts = name.split("/")
     if any(not x or x.startswith(".") or x.endswith((" ", ".")) or PureWindowsPath(x).is_reserved()
            or re.search(r'[<>:"\\|?*\x00-\x1f]', x) for x in parts):
         return False
     if re.search(r"(?i)(?:^|[/_.-])(?:credentials?|auth|secrets?|passwords?|tokens?|api[-_]key)(?:[/_.-]|$)", name):
         return False
-    if not name.startswith(GROUPS):
+    return True
+
+
+def allowed(name):
+    if name == profile_transfer.KEY:
+        return True
+    if not name.startswith(GROUPS) or not safe_data_name(name):
         return False
+    parts = name.split("/")
     ext = Path(name).suffix.lower()
     if name.startswith((DATASETS, UPLOADS)):
         return ext in DATA_EXT

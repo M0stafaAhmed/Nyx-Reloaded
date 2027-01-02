@@ -1,5 +1,17 @@
 # NYX changelog
 
+## 2027-01-02 — Set up NYX from a previous installation
+
+### Added
+
+- Choose a fresh start, a local copy, a GitHub restore or individual files from the Windows setup menu.
+- Find renamed installations by their files, review each folder separately and preview what can be copied.
+- Copy complete Decision runs, supported datasets, chat settings, history and Prometheus. Reuse compatible PyTorch packages from a trusted installation when available.
+
+### Before updating
+
+- Existing installations can update normally. For a new local copy, stop the old server and training, keep the original folder and choose a separate destination.
+
 ## 2027-01-01 — Select several checkpoints at once
 
 ### Added

@@ -1,0 +1,375 @@
+"""Local NYX migration. The selected directory, never its saved root, owns the data."""
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from standalone import discovery, github_restore, github_sync, install, legacy_cache, profile_transfer
+
+LIBRARY = Path("library/AI/AI-Thinking")
+MODEL = Path("models/Prometheus.gguf")
+PROFILE = Path("data/nyx")
+PROFILES = (PROFILE, Path("data/studio"))
+MARKER = ".nyx-local-copy.json"
+GIB = 1024**3
+
+
+def check_root(root):
+    github_sync.check_root(root)
+    if not root.is_absolute() or str(root).startswith("\\\\"):
+        raise ValueError("Use a full NYX data folder path.")
+
+
+def direct(path):
+    install.direct(path)
+    if path.exists() and legacy_cache.redirected(path):
+        raise ValueError(f"Redirected path preserved: {path}")
+    return path
+
+
+def profiles(root):
+    return [p for p in PROFILES if any(direct(root / p / name).exists()
+            for name in ("studio.db", "outputs", "assets/datasets/uploads"))]
+
+
+def profile_choice(root, available):
+    if len(available) <= 1:
+        return next(iter(available), PROFILE)
+    descriptions = {}
+    for profile in available:
+        outputs = direct(root / profile / "outputs")
+        count = sum(1 for p in outputs.iterdir() if p.is_dir()) if outputs.is_dir() else 0
+        history = "with history" if direct(root / profile / "studio.db").is_file() else "no history"
+        descriptions[f"{profile} ({count} output folders, {history})"] = profile
+    return descriptions[choose("Choose ONE profile to copy", list(descriptions))]
+
+
+def looks_like_nyx(root):
+    return bool(profiles(root) or direct(root / MODEL).is_file()
+                or direct(root / "decision/models/model.safetensors").is_file()
+                or direct(root / "decision/datasets").is_dir()
+                or direct(root / LIBRARY / ".git").is_dir() or list(legacy_cache.checkouts(root)))
+
+
+def choose(title, items):
+    for i, item in enumerate(items, 1):
+        print(f"  [{i}] {item}")
+    while True:
+        value = input(title + " (number or Q to cancel): ").strip()
+        if value.lower() == "q":
+            raise ValueError("Cancelled.")
+        if value.isdecimal() and len(value) <= 9 and 1 <= int(value) <= len(items):
+            return items[int(value) - 1]
+        print("Choose a listed number.")
+
+
+def select(root, mode, source=None, search=None):
+    if source:
+        if mode not in ("auto", "migrate"):
+            raise ValueError("Use -SourceRoot only with local migration.")
+        return "migrate", source
+    if mode not in ("auto", "migrate"):
+        return mode, None
+    print(f"NYX | Destination: {root}")
+    if mode == "auto":
+        options = {"Find an old installation and copy its data": "migrate",
+                   "Start fresh without personal data": "fresh",
+                   "Restore the published GitHub backup": "github",
+                   "Choose individual files or a transfer pack": "manual"}
+        mode = options[choose("How should NYX start?", list(options))]
+        if mode != "migrate":
+            return mode, None
+    found = discovery.search(root, install.ROOT, search)
+    if found:
+        choice = choose("Select one source", [*found, "Enter another folder"])
+        if isinstance(choice, discovery.Candidate):
+            return mode, choice.root
+    else:
+        print("NYX | No matching files found. Enter a data root manually or cancel.")
+    source = install.folder("Full path to the OLD data folder, e.g. D:\\NYX-legacy: ")
+    if not source:
+        raise ValueError("No source selected.")
+    return mode, source
+
+
+def check_target(root, *, resuming=False):
+    check_root(root)
+    if (root / ".nyx-restore-v2.tag").exists():
+        raise ValueError("Finish the previous GitHub restore or choose an empty destination.")
+    if not resuming:
+        for name in ("data", "models", "decision", "library", "runtime", MARKER):
+            path = direct(root / name)
+            if path.exists() and (not path.is_dir() or has_data(path)):
+                raise ValueError(f"Existing data preserved at {path}. Choose a fresh destination.")
+
+
+def has_data(folder):
+    # A failed first build can leave an empty directory layout behind.
+    return any(not direct(item).is_dir() or has_data(item) for item in folder.iterdir())
+
+
+def stamp(path):
+    info = direct(path).stat()
+    return info.st_size, info.st_mtime_ns, info.st_ino
+
+
+def publish(source, target, expected):
+    """Publish only verified files, never replace a destination, even after a retry."""
+    if stamp(source) != expected:
+        raise ValueError(f"Source changed during setup: {source}")
+    if direct(target).exists():
+        if target.is_file() and install.sha(source) == install.sha(target):
+            return
+        raise ValueError(f"Different destination preserved: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
+        staged = Path(temporary) / "copy"
+        shutil.copyfile(source, staged)
+        if install.sha(staged) != install.sha(source) or stamp(source) != expected:
+            raise ValueError(f"Copy verification failed: {source}")
+        direct(target)
+        if os.name == "nt":
+            staged.rename(target)
+        else:
+            os.link(staged, target)
+
+
+@dataclass
+class Plan:
+    source: Path
+    root: Path
+    profile: Path
+    files: dict = field(default_factory=dict)
+    runs: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    database: dict = field(default_factory=dict)
+    library: bool = False
+    preferred: str = ""
+
+    def add(self, path, destination):
+        target = direct(self.root / destination)
+        if target in self.files:
+            raise ValueError(f"Conflicting destination: {target}")
+        self.files[target] = (path, stamp(path))
+
+    def describe(self):
+        total = sum(info[0] for _, info in self.files.values())
+        needed = sum(info[0] for dest, (_, info) in self.files.items() if not dest.exists())
+        snapshot_size = sum(info[0] for info in self.database.values())
+        ancestor = self.root
+        while not ancestor.exists():
+            ancestor = ancestor.parent
+        free = shutil.disk_usage(ancestor).free
+        print(f"NYX | Selected source: {self.source} ({self.profile})")
+        print(f"NYX | Destination: {self.root}")
+        print(f"NYX | {len(self.files)} files, {total/GIB:.2f} GiB. Remaining data {needed/GIB:.2f} GiB.")
+        print(f"NYX | Free: {free/GIB:.2f} GiB. Allow additional space for the build and CUDA.")
+        print("NYX | Prometheus:", "copy" if self.root / MODEL in self.files else "not found, add later")
+        print("NYX | Decision base:", "copy" if self.root / "decision/models/model.safetensors" in self.files else "not found")
+        print("NYX | Merged checkpoints:", len(self.runs), "| Datasets and uploads:",
+              sum("datasets" in p.relative_to(self.root).parts for p in self.files))
+        print("NYX | Chat and supported preferences:", "filtered copy" if self.database else "not found")
+        print("NYX | AI-Thinking:", "check local revision first" if self.library else
+              ("fetch required revision" if self.runs else "deferred"))
+        print("NYX | No old application, login database, runtime executables or virtual environments copied.")
+        if self.skipped:
+            print("NYX | Skipped incomplete runs or unsupported files:", len(self.skipped))
+            for path in self.skipped[:12]:
+                print("  ", path.relative_to(self.source))
+        if free < needed + 3 * snapshot_size:
+            raise ValueError("Not enough free space for the local data and profile staging.")
+
+
+def inspect(source, root, profile=None):
+    check_root(source)
+    check_root(root)
+    if (source.is_relative_to(root) or root.is_relative_to(source)
+            or source.is_relative_to(install.ROOT) or install.ROOT.is_relative_to(source)):
+        raise ValueError("Use separate, non-overlapping source and destination folders.")
+    if not source.is_dir() or not looks_like_nyx(source):
+        raise ValueError("Choose the existing NYX data root, not its source checkout.")
+    available = profiles(source)
+    if profile is None:
+        profile = profile_choice(source, available)
+    if profile not in (available or [PROFILE]):
+        raise ValueError("The selected source profile is no longer available.")
+    plan = Plan(source, root, profile)
+    model = direct(source / MODEL)
+    if model.is_file():
+        with model.open("rb") as stream:
+            if stream.read(4) != b"GGUF":
+                raise ValueError(f"Invalid GGUF file: {model}")
+        plan.add(model, MODEL)
+    for folder, dest in (("decision/models", "decision/models"),
+                         ("decision/datasets", "decision/datasets"),
+                         ("decision/checkpoints", "decision/checkpoints"),
+                         (profile / "assets/datasets/uploads", PROFILE / "assets/datasets/uploads")):
+        base = direct(source / folder)
+        if not base.is_dir():
+            continue
+        for item in github_sync.walk(base):
+            name = Path(dest) / item.relative_to(base)
+            # Local checkpoints may include several nested safe tensor files.
+            if folder == "decision/checkpoints":
+                extensions = github_sync.DATA_EXT | github_sync.MODEL_EXT | {".safetensors"}
+                permitted = github_sync.safe_data_name(name.as_posix()) and item.suffix.lower() in extensions
+            else:
+                permitted = github_sync.allowed(name.as_posix())
+            if permitted:
+                plan.add(item, name)
+            else:
+                plan.skipped.append(item)
+    outputs = direct(source / profile / "outputs")
+    if outputs.is_dir():
+        for run in sorted(outputs.iterdir()):
+            if not direct(run).is_dir() or run.name.startswith((".", "-")):
+                continue
+            try:
+                install.check_decision(run)
+            except ValueError:
+                plan.skipped.append(run)
+                continue
+            plan.runs.append(run.name)
+            for item in github_sync.walk(run, recursive=False):
+                if (item.name in install.CLEF or
+                        (item.suffix.lower() in github_sync.MODEL_EXT and github_sync.safe_data_name(item.name))):
+                    plan.add(item, PROFILE / "outputs" / run.name / item.name)
+    if direct(source / profile / "studio.db").is_file():
+        plan.database = profile_transfer.state(source / profile)
+    plan.library = direct(source / LIBRARY / ".git").is_dir()
+    for checkout in legacy_cache.checkouts(source):
+        config = direct(checkout / ".nyx/install.json")
+        if config.is_file():
+            try:
+                saved = json.loads(config.read_bytes()).get("checkpoint")
+            except (ValueError, AttributeError):
+                continue
+            if saved in plan.runs:
+                plan.preferred = saved
+                break
+    if not (plan.files or plan.database or plan.library or list(legacy_cache.checkouts(source))):
+        raise ValueError("No supported local data found. Choose a different source or start fresh.")
+    return plan
+
+
+def seed_runtime_archives(source):
+    """Only take archives whose digest is pinned by this new checkout."""
+    pins = json.loads((install.ROOT / "standalone/windows/tools.json").read_bytes())
+    downloads = direct(install.ROOT / ".nyx-tools/downloads")
+    for key, pin in pins.items():
+        if not key.startswith(("llama", "cudart")):
+            continue
+        filename = pin["url"].rsplit("/", 1)[-1]
+        destination = direct(downloads / filename)
+        if destination.exists():
+            continue
+        for checkout in legacy_cache.checkouts(source, ".nyx-tools"):
+            archive = checkout / ".nyx-tools/downloads" / filename
+            if not archive.is_file() or archive.resolve() != archive or legacy_cache.redirected(archive):
+                continue
+            info = stamp(archive)
+            if install.sha(archive).hex() == pin["sha256"]:
+                print("NYX | Verified local tool archive:", filename)
+                publish(archive, destination, info)
+                break
+
+
+def fingerprint(plan):
+    # Pin the selected snapshot on the first attempt. Never resume from another tree.
+    rows = [(str(dest), str(src), info) for dest, (src, info) in plan.files.items()]
+    rows += [(str(src), "studio", info) for src, info in plan.database.items()]
+    return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
+
+
+def restore_library(plan):
+    target = plan.root / LIBRARY
+    if target.exists():
+        install.library_at(target)
+        return
+    if plan.library:
+        source = plan.source / LIBRARY
+        # The old installation can predate the required library revision.
+        result = subprocess.run(["git", "-C", str(source), "cat-file", "-e", install.REV + "^{commit}"],
+                                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0"))
+        if result.returncode == 0:
+            install.import_library(source, target)
+            return
+        print("NYX | Old AI-Thinking folder lacks the required revision.")
+    if plan.runs:
+        print("NYX | Getting the required AI-Thinking revision from its public repository.")
+        github_restore.ensure_library(plan.root, public=True)
+
+
+def apply(plan, checkpoint, receipt):
+    root = plan.root
+    marker = direct(root / MARKER)
+    check_target(root, resuming=marker.exists())
+    record = dict(source=str(plan.source), profile=str(plan.profile), snapshot=fingerprint(plan),
+                  checkpoint=checkpoint)
+    root.mkdir(parents=True, exist_ok=True)
+    if marker.exists():
+        if json.loads(marker.read_bytes()) != record:
+            raise ValueError("Different source, selection or changed snapshot. Keep this copy and use an empty destination.")
+    else:
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            tmp = Path(work) / "selection.json"
+            tmp.write_text(json.dumps(record), encoding="utf8")
+            publish(tmp, marker, stamp(tmp))
+    install.create_layout(root)
+    if plan.database:
+        if profile_transfer.state(plan.source / plan.profile) != plan.database:
+            raise ValueError("Profile changed. Close the old NYX server and try again.")
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            snapshot = profile_transfer.export(plan.source / plan.profile, Path(work))
+            checksum = install.sha(snapshot).hex()
+            if not profile_transfer.already_imported(root / PROFILE / "studio.db", checksum):
+                publish(snapshot, root / profile_transfer.KEY, stamp(snapshot))
+                receipt["profile"] = checksum
+    restore_library(plan)
+    for i, (target, (source, info)) in enumerate(plan.files.items(), 1):
+        if i == 1 or i % 100 == 0 or info[0] >= 100 * 1024**2:
+            print(f"NYX | Verifying {i}/{len(plan.files)}: {target.name}", flush=True)
+        publish(source, target, info)
+    if plan.database and profile_transfer.state(plan.source / plan.profile) != plan.database:
+        raise ValueError("The original profile changed. Keep both copies and review before starting.")
+    for run in plan.runs:
+        install.check_decision(root / PROFILE / "outputs" / run)
+    return dict(root=str(root), checkpoint=checkpoint, portableLlama=True)
+
+
+def prepare(root, source, receipt, *, preview=False):
+    marker = direct(root / MARKER)
+    check_target(root, resuming=marker.exists())
+    prior = json.loads(marker.read_bytes()) if marker.exists() else None
+    plan = inspect(source, root, Path(prior["profile"]) if prior else None)
+    plan.describe()
+    variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
+    if variant in {"cu126", "cu128"}:
+        candidates = list(legacy_cache.installed_torch(source, variant))
+        print(f"NYX | {variant} packages to verify:", ", ".join(p.name for p in candidates) or "none found")
+    else:
+        print("NYX | Unknown GPU compatibility. Local package check deferred.")
+    print("NYX | Missing dependencies and the required AI-Thinking revision may need internet.")
+    if preview:
+        return None, None
+    checkpoint = None
+    if plan.runs:
+        checkpoint = prior["checkpoint"] if prior else plan.preferred
+        if not checkpoint:
+            checkpoint = plan.runs[0] if len(plan.runs) == 1 else choose("Default Decision checkpoint", plan.runs)
+        if checkpoint not in plan.runs:
+            raise ValueError("Previously selected checkpoint is missing.")
+        print("NYX | Initial Decision checkpoint:", checkpoint)
+    else:
+        print("NYX | No complete checkpoint. Guided chat will be off.")
+    print("NYX | Stop the old server and training. Use only your own trusted installation.")
+    print("NYX | COPY also reuses matching local packages. DATA skips packages from the selected folder.")
+    answer = input("Type COPY or DATA to proceed, or press Enter to cancel: ").strip().upper()
+    if answer not in ("COPY", "DATA"):
+        raise ValueError("Cancelled before copying.")
+    return apply(plan, checkpoint, receipt), source if answer == "COPY" else None

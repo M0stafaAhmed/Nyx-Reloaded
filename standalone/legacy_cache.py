@@ -4,6 +4,7 @@ import csv
 from email.parser import BytesParser
 import hashlib
 import io
+import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
@@ -43,7 +44,59 @@ def compatible_tag(tag):
         r"cp3(?:[2-9]|1[0-2])-abi3-win_amd64)", tag))
 
 
-def pack(info, destination, pins):
+def checkouts(source, marker=".nyx"):
+    parent = source / "source"
+    if parent.is_dir() and parent.resolve() == parent and not redirected(parent):
+        for folder in sorted(parent.iterdir()):
+            base = folder / marker
+            if (not redirected(folder) and base.is_dir() and base.resolve() == base
+                    and not redirected(base)):
+                yield folder
+
+
+def installed_torch(source, variant):
+    if variant not in ("cu126", "cu128"):
+        raise ValueError("Unsupported CUDA variant")
+    for checkout in checkouts(source):
+        # Older builds used one venv. The installed package must still carry
+        # the exact requested CUDA suffix and pass the same pin and RECORD checks.
+        for env in (f"venv-{variant}", "venv"):
+            site = checkout / ".nyx" / env / "Lib/site-packages"
+            if not site.is_dir() or site.resolve() != site or redirected(site):
+                continue
+            for info in sorted(site.glob(f"torch*-*+{variant}.dist-info")):
+                if (info.name.partition("-")[0].lower() in {"torch", "torchaudio", "torchvision"}
+                        and info.is_dir() and not redirected(info)):
+                    yield info
+
+
+def installed_record(info, raw, key):
+    """Omit generated launchers and installation metadata without following those paths."""
+    result = io.StringIO(newline="")
+    writer = csv.writer(result, lineterminator="\n")
+    modules = {"torch": {"torch", "torchgen", "functorch"},
+               "torchaudio": {"torchaudio", "torio"}, "torchvision": {"torchvision"}}[key]
+    allowed = modules | {info.name, key + ".libs"}
+    has_module = False
+    for path, checksum, size in csv.reader(io.StringIO(raw.decode("utf8"))):
+        path = path.replace("\\", "/")
+        if re.fullmatch(r"(?:\.\./){2,3}Scripts/[^/]+\.exe", path, re.I):
+            continue
+        if path in {info.name + "/" + item for item in
+                    ("INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json", "uv_build.json")}:
+            continue
+        if path.split("/", 1)[0] not in allowed:
+            raise InvalidWheel("unexpected installed file")
+        if path.endswith(".pyc") and "/__pycache__/" in path:
+            continue
+        has_module |= path == f"{key}/__init__.py"
+        writer.writerow((path, checksum, size))
+    if not has_module:
+        raise InvalidWheel("missing package")
+    return result.getvalue().encode("utf8")
+
+
+def pack(info, destination, pins, *, installed=False):
     name, version = info.name.removesuffix(".dist-info").split("-", 1)
     if not re.fullmatch(r"[\w.]+", name, re.ASCII) or not re.fullmatch(r"[\w.+!]+", version, re.ASCII):
         return None
@@ -64,6 +117,8 @@ def pack(info, destination, pins):
         return key
     record = info.name + "/RECORD"
     raw = source_file(root, record).read_bytes()
+    if installed:
+        raw = installed_record(info, raw, key)
     required = {info.name + "/METADATA", info.name + "/WHEEL", record}
     seen = set()
     # ZIP_STORED streams large DLLs to disk once. No wheels or links are written
@@ -94,7 +149,7 @@ def pack(info, destination, pins):
     return key
 
 
-def stage(source, destination, pins):
+def stage_archive(source, destination, pins):
     hits = set()
     if not source.is_dir():
         return hits
@@ -113,4 +168,30 @@ def stage(source, destination, pins):
                 continue
             if key:
                 hits.add(key)
+    return hits
+
+
+def stage(source, destination, pins):
+    hits = set()
+    seed = os.environ.get("NYX_LOCAL_PACKAGE_SOURCE")
+    if seed:
+        root = Path(seed)
+        if not root.is_absolute() or root.resolve() != root or redirected(root):
+            raise SystemExit("Invalid NYX package source")
+        variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
+        for info in installed_torch(root, variant):
+            if info.name.partition("-")[0].lower() in hits:
+                continue
+            try:
+                key = pack(info, destination, pins, installed=True)
+            except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error):
+                print("NYX | Unusable installed package, checking other caches:", info.name, flush=True)
+                continue
+            if key:
+                print("NYX | Verified local package:", info.name, flush=True)
+                hits.add(key)
+        for name in ("data/nyx", "data/studio"):
+            hits.update(stage_archive(root / name / "cache/uv/archive-v0", destination,
+                                      {k: v for k, v in pins.items() if k not in hits}))
+    hits.update(stage_archive(source, destination, {k: v for k, v in pins.items() if k not in hits}))
     return hits

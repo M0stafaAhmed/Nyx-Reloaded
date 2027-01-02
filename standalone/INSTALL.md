@@ -2,7 +2,50 @@
 
 This is the browser candidate. Use Windows x64 with a compatible NVIDIA GPU and current driver, Vulkan support for the default portable server, Windows PowerShell 5.1 and enough free space for the build, downloads and a second copy of the selected models. Internet is required for the first build. No preinstalled Git, Python, Node, uv or stock Studio is required. This installer does not install device drivers or change the system PATH.
 
-For an automatic restore on a fresh PC, see the [GitHub transfer guide](GITHUB-TRANSFER.md).
+## Copy from an older installation
+
+For a new Git installation, save the current [Restore-NYX.ps1](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1) outside the old and new folders. Stop the old server and training. Keep an independent backup and keep the old installation intact until you verify the new one. Open PowerShell in the folder containing the downloaded script.
+
+```powershell
+.\Restore-NYX.ps1
+```
+
+The default destination is `D:\NYX` or the NYX folder in your Windows profile if D is unavailable. The default port is 8899. Select a mode in the menu or pass one explicitly.
+
+| Mode | What it does |
+| --- | --- |
+| `Migrate` | Find a previous installation and copy supported data into a separate folder. |
+| `Fresh` | Create an empty profile. Guided chat stays off until you configure it. |
+| `GitHub` | Restore the published data release. This can include chats and settings. See the [GitHub transfer guide](GITHUB-TRANSFER.md). |
+| `Manual` | Choose a local transfer pack or supply individual files. |
+
+If you already have a new checkout, run `.\Install-NYX.ps1` there with the same mode and folder options. For an existing working installation, update in Studio instead. Never run an old launcher from a renamed folder assuming its saved paths have changed.
+
+### Find and preview
+
+```powershell
+.\Restore-NYX.ps1 -Plan -SearchRoot 'D:\' -DataRoot 'D:\NYX'
+```
+
+Omit `-SearchRoot` to scan fixed local drives. Search starts with files such as Prometheus.gguf, studio.db, model.safetensors, joint_head.safetensors and install.json. For each match it walks up the expected NYX subfolders. The outer folder can have any name. Separate installations are listed independently, with the most matching categories first. Missing items in this list are search hints. Setup verifies the selected files separately. Certain system and generated directories, linked folders, offline placeholders, inaccessible entries and the destination are skipped. Use `-SourceRoot` instead of `-SearchRoot` to select a known data root directly.
+
+The preview can download the new source, portable Git, uv and Python. It stops before copying data, installing PyTorch, building the app or starting the server. A subsequent run can reuse the checkout it prepared.
+
+### Confirm the copy
+
+```powershell
+.\Restore-NYX.ps1 -Mode Migrate -SourceRoot 'D:\NYX-legacy' -DataRoot 'D:\NYX'
+```
+
+If both `data/nyx` and `data/studio` are present, choose one. The installer never merges their databases. It reads the actual selected folder even if the old settings still point to the new destination. Review the file count, space, profile and initial Decision checkpoint. If the saved checkpoint is unavailable you can select an available merged run.
+
+- Type `COPY` to copy the selected data and try compatible local packages from your own trusted installation. Package records check file integrity but do not authenticate the old installation.
+- Type `DATA` for the same data without reusing Python packages from that folder. Press Enter to cancel.
+- The copy includes Prometheus.gguf when present, supported base model files, datasets and uploads, supported checkpoint files and all complete merged Decision runs in the selected profile. NYX imports the supported chat and settings fields into a fresh database. Sign in or set up the new local account separately.
+- The old code, login databases, virtual environments, arbitrary executable files, other GGUFs and unsupported training state stay behind. Keep the original for those files. When a merged run needs AI-Thinking and its pinned revision is missing, NYX fetches that revision from the public library.
+- NYX builds an independent environment. Matching archive checksums allow reuse of cached tools. In COPY mode it verifies compatible installed torch, torchvision and torchaudio files and checks local caches before downloading unresolved dependencies. A GPU kernel check must still pass. Allow extra space for the new environment, temporary package files and the interface build.
+
+If interrupted, use the same checkout, source, profile and destination. NYX checks the recorded source and verifies existing files before reusing them. Changed inputs or conflicting files stop the copy. Keep both folders and use a clean destination if they disagree. After startup, verify the selected model, assisted chat, history, datasets and training runs before retiring the old folder. An application rollback does not undo a data migration.
 
 ## NYX Studio updates
 
@@ -27,6 +70,8 @@ For an extracted ZIP or a checkout on the old standalone branch, follow the [Git
 - Local source edits, conflicting files, an unexpected origin, a different branch or diverged history stop the update. A change to the Python dependency manifest, backend requirements, portable tool pins or CUDA setup needs a compatible installer. No forced reset or upstream package upgrade runs.
 
 ## Optional local install
+
+Select **Choose individual files or a transfer pack** for the manual procedure below.
 
 1. Download the [standalone source ZIP](https://github.com/M0stafaAhmed/Nyx-Reloaded/archive/refs/heads/main.zip). Verify the source before running it. If Windows marks the downloaded archive as blocked, review its Properties before extracting. Use a new short folder such as `D:\NYX\source\NYX-Windows`. Keep this folder after installation.
 2. Run `.\Install-NYX.ps1` in PowerShell from the extracted folder. It prepares private tools, asks for a free local port (Enter uses 8899, 8888 is reserved) and offers `D:\NYX` for data, or the user profile's NYX folder when drive D is absent. Choose a dedicated folder outside the source. It creates directories and copies missing files. Conflicts stop the import.

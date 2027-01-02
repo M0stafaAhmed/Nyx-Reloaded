@@ -2,9 +2,15 @@
 
 The Windows installer and source updates follow `main`. The original worktrees and private data remain separate. No migration, model activation, or database import happens during the build.
 
-## Move the trained Windows build to another PC
+## Choose a Windows setup
 
-Run `Restore-NYX.ps1` on a fresh PC or `./Install-NYX.ps1 -FromGitHub -Port 8899` in the updated checkout. This downloads the complete public backup and the required AI-Thinking revision directly without GitHub sign-in. It includes any published chat history and settings. Copy Prometheus.gguf manually. See the [GitHub transfer guide](standalone/GITHUB-TRANSFER.md) for verification, recovery and the separate private mode. Personal uploads require a private destination.
+Run the latest [Restore-NYX.ps1](https://raw.githubusercontent.com/M0stafaAhmed/Nyx-Reloaded/main/Restore-NYX.ps1) in PowerShell from outside the destination. It installs the Git edition from `main` and offers a local copy, a fresh start, a GitHub restore or manual selection. The default port is 8899.
+
+If you renamed a complete installation, keep it intact and use a separate empty destination. Preview a local migration with `.\Restore-NYX.ps1 -Plan`. NYX searches for files on local fixed drives and groups the matches by installation. To use one known folder directly, run `.\Restore-NYX.ps1 -Mode Migrate -SourceRoot 'D:\NYX-legacy' -DataRoot 'D:\NYX'`. Read the [local migration guide](standalone/INSTALL.md#copy-from-an-older-installation) before confirming.
+
+## Restore a published backup on another PC
+
+Run `.\Restore-NYX.ps1 -Mode GitHub` on a fresh PC or `./Install-NYX.ps1 -FromGitHub -Port 8899` in the updated checkout. This downloads the complete public backup and the required AI-Thinking revision directly without GitHub sign-in. It includes any published chat history and settings. Copy Prometheus.gguf manually. See the [GitHub transfer guide](standalone/GITHUB-TRANSFER.md) for verification, recovery and the separate private mode. Personal uploads require a private destination.
 
 ## Install NYX on a new Windows PC
 

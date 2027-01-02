@@ -20,11 +20,11 @@ def cuda_python():
     return CANDIDATE / f"venv-{variant}/Scripts/python.exe"
 
 
-def run(*args, cwd=ROOT):
-    subprocess.run(args, cwd=cwd, check=True)
+def run(*args, cwd=ROOT, env=None):
+    subprocess.run(args, cwd=cwd, check=True, env=env)
 
 
-def main(*, installer=False):
+def main(*, installer=False, seed=None):
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("Use Python 3.12 for this test build.")
     marker = CANDIDATE / ".nyx-installer"
@@ -47,7 +47,7 @@ def main(*, installer=False):
         if path.resolve() != path and os.name == "nt":
             raise SystemExit(f"Refusing redirected build path: {path}")
     if not (resume and done.is_file()):
-        run(npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=APP)
+        run(npm, "ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", cwd=APP)
         run(npm, "run", "build", cwd=APP)
         run(uv, "build", "--wheel", "--out-dir", wheels)
     wheel, = wheels.glob("*.whl")
@@ -63,7 +63,11 @@ def main(*, installer=False):
         run(uv, "venv", VENV, "--python", sys.executable)
     if os.name == "nt":
         # Keep the bootstrap interpreter lightweight for backup and repair commands.
-        run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py")
+        env = os.environ.copy()
+        env.pop("NYX_LOCAL_PACKAGE_SOURCE", None)
+        if installer and seed:
+            env["NYX_LOCAL_PACKAGE_SOURCE"] = str(seed)
+        run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py", env=env)
         run(cuda_python(), "-B", "-m", "unittest",
             "discover", "-s", "standalone")
         print("Windows CUDA build ready.")

@@ -3,9 +3,12 @@ import base64
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from standalone import setup_cuda as cuda, legacy_cache
@@ -24,6 +27,25 @@ def fake_wheel(folder, name, version, tag="cp312-cp312-win_amd64"):
             sha = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
             rows.append(f"{path.relative_to(folder).as_posix()},sha256={sha},{len(data)}\n")
     (info / "RECORD").write_text("".join(rows) + f"{info.name}/RECORD,,\n", encoding="utf8")
+    return info
+
+
+def installed_copy(site, spec, tag="cp312-cp312-win_amd64"):
+    """Create an installed distribution complete with generated Windows launcher records."""
+    name, version = spec.split("==")
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir(parents=True)
+    module = site / name / "__init__.py"
+    module.parent.mkdir()
+    module.write_bytes(b"# isolated test package\n")
+    (info / "WHEEL").write_text(f"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: {tag}\n")
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    with (info / "RECORD").open("w", encoding="utf8", newline="") as record:
+        for file in (module, info / "WHEEL", info / "METADATA"):
+            data = file.read_bytes()
+            checksum = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+            record.write(f"{file.relative_to(site).as_posix()},sha256={checksum},{len(data)}\n")
+        record.write(f"{info.name}/RECORD,,\n{info.name}/INSTALLER,,\n../../Scripts/old.exe,,\n")
     return info
 
 
@@ -74,6 +96,56 @@ class LegacyCache(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertTrue(all("--offline" in a for a in self.calls if "install" in a))
         self.assertFalse(list(self.base.glob("cached-*")))
+
+    def test_installed_trio_offline_without_studio_or_old_launchers(self):
+        source = self.base.parent / "Old NYX"
+        site = source / f"source/previous/.nyx/venv-{cuda.VARIANT}/Lib/site-packages"
+        for spec in cuda.TORCH:
+            installed_copy(site, spec)
+        before = {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}
+        with patch.dict(os.environ, NYX_LOCAL_PACKAGE_SOURCE=str(source), NYX_CUDA_BUILD=cuda.VARIANT), \
+             patch.object(subprocess, "run", side_effect=self.run_command):
+            cuda.dependencies("uv", self.wheel)
+        self.assertTrue(all("--offline" in a for a in self.calls if "install" in a))
+        self.assertFalse(any("--index-url" in a for a in self.calls))
+        self.assertEqual(before, {p: p.read_bytes() for p in source.rglob("*") if p.is_file()})
+
+    def test_legacy_single_environment_requires_exact_cuda_variant(self):
+        source = self.base.parent / "renamed"
+        site = source / "source/standalone/.nyx/venv/Lib/site-packages"
+        info = installed_copy(site, "torch==2.11.0+cu126")
+        self.assertEqual(list(legacy_cache.installed_torch(source, "cu126")), [info])
+        self.assertEqual(list(legacy_cache.installed_torch(source, "cu128")), [])
+
+    def test_wrong_build_bad_tag_or_corrupt_install_cannot_seed(self):
+        source = self.base.parent / "NYX-legacy"
+        site = source / f"source/old/.nyx/venv-{cuda.VARIANT}/Lib/site-packages"
+        installed_copy(site, cuda.TORCH[0])
+        (site / "torch/__init__.py").write_bytes(b"changed")
+        installed_copy(site, cuda.TORCH[1], "cp311-cp311-win_amd64")
+        info = installed_copy(site, cuda.TORCH[2])
+        with (info / "RECORD").open("a") as record:
+            record.write("torchaudio/../../outside,sha256=bogus,4\n")
+        with patch.dict(os.environ, NYX_LOCAL_PACKAGE_SOURCE=str(source), NYX_CUDA_BUILD=cuda.VARIANT):
+            hits = legacy_cache.stage(self.old, self.base, dict(s.split("==") for s in cuda.TORCH))
+        self.assertEqual(hits, set())
+        self.assertFalse(list(self.base.glob("*.whl")))
+        other = "cu128" if cuda.VARIANT == "cu126" else "cu126"
+        self.assertEqual(list(legacy_cache.installed_torch(source, other)), [])
+
+    @unittest.skipUnless(shutil.which("uv"), "uv not installed")
+    def test_rebuilt_package_installs_with_real_uv_offline(self):
+        info = installed_copy(self.base / "site", cuda.TORCH[0], "py3-none-any")
+        legacy_cache.pack(info, self.base, dict(s.split("==") for s in cuda.TORCH), installed=True)
+        wheel, = self.base.glob("*.whl")
+        with zipfile.ZipFile(wheel) as archive:
+            self.assertFalse(any("old.exe" in entry or "INSTALLER" in entry for entry in archive.namelist()))
+            self.assertNotIn(b"old.exe", archive.read(info.name + "/RECORD"))
+        target = self.base / "isolated"
+        subprocess.run(["uv", "pip", "install", "--offline", "--no-cache", "--no-index",
+                        "--no-config", "--no-deps", "--python", sys.executable, "--target", str(target),
+                        str(wheel)], capture_output=True, check=True)
+        self.assertEqual((target / "torch/__init__.py").read_bytes(), b"# isolated test package\n")
 
     def test_only_missing_audio_can_reach_cuda_index(self):
         for spec in cuda.TORCH[:2]:

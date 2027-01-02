@@ -8,7 +8,7 @@ function Get-NyxToolPath([string]$Name) {
     return Join-Path $dir $pin.exe
 }
 
-function Install-NyxTool([string]$Name) {
+function Install-NyxTool([string]$Name, [string]$SourceRoot) {
     $pin = $NyxPins.$Name
     $exe = Get-NyxToolPath $Name
     $dir = Join-Path $NyxTools "$Name-$($pin.sha256.Substring(0,12))"
@@ -26,6 +26,26 @@ function Install-NyxTool([string]$Name) {
     $stage = Join-Path $NyxTools ([guid]::NewGuid().ToString('N'))
     $partial = "$stage.part"
     try {
+        if ($SourceRoot -and !(Test-Path -LiteralPath $zip)) {
+            $oldSource = Join-Path $SourceRoot 'source'
+            if (Test-Path -LiteralPath $oldSource -PathType Container) {
+                foreach ($folder in (Get-ChildItem -LiteralPath $oldSource -Directory)) {
+                    if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                    $old = Join-Path $folder.FullName ('.nyx-tools/downloads/' + [IO.Path]::GetFileName($zip))
+                    if (Test-Path -LiteralPath $old -PathType Leaf) {
+                        if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -eq $pin.sha256) {
+                            [IO.File]::Copy($old, $partial, $false)
+                            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $pin.sha256) {
+                                throw "Archive changed while copying: $name"
+                            }
+                            [IO.File]::Move($partial, $zip)
+                            Write-Host "NYX | Found matching local archive for $Name"
+                            break
+                        }
+                    }
+                }
+            }
+        }
         if (!(Test-Path -LiteralPath $zip)) {
             Write-Host "NYX | Downloading $Name"
             $ProgressPreference = 'SilentlyContinue'
@@ -80,16 +100,17 @@ function Initialize-NyxPython {
     return $python
 }
 
-function Enable-NyxTools {
-    $paths = foreach ($name in @('git','node','uv')) {
+function Enable-NyxTools([switch]$Preview) {
+    $needed = if ($Preview) { @('uv') } else { @('git','node','uv') }
+    $paths = foreach ($name in $needed) {
         $exe = Get-NyxToolPath $name
-        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Run Install-NYX.cmd to prepare $name" }
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Run Install-NYX.ps1 to prepare $name" }
         Split-Path $exe
     }
     $env:PATH = ($paths -join ';') + ';' + $env:PATH
     Enable-NyxManagedPython
     $env:UV_LINK_MODE = 'copy'
-    foreach ($key in @('UV_CACHE_DIR','PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX')) {
+    foreach ($key in @('UV_CACHE_DIR','PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX','NYX_LOCAL_PACKAGE_SOURCE')) {
         [Environment]::SetEnvironmentVariable($key, $null, 'Process')
     }
 }
