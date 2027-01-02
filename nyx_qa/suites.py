@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import json
 from pathlib import Path
+import shutil
 import sys
 import unittest
 
@@ -28,6 +29,10 @@ def main(name):
         if name == "catalog":
             sys.path.insert(0, str(Path("native_r4").resolve()))
         suite = loader.loadTestsFromNames(GROUPS[name])
+        # Always exercise the native Windows -File host on Windows. Other
+        # development hosts can also run these checks when PowerShell is present.
+        if name == "contracts" and (sys.platform == "win32" or shutil.which("pwsh")):
+            suite.addTests(loader.loadTestsFromName("nyx_qa.test_launcher"))
     with lock:
         result = unittest.TextTestRunner().run(suite)
     print("NYX_TEST_RESULT", json.dumps({

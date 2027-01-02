@@ -1,5 +1,11 @@
 # NYX changelog
 
+## 2027-01-02 — PowerShell test launcher
+
+### Fixed
+
+- Test-NYX.ps1 now locates its checkout after PowerShell binds the arguments. An empty installation path no longer stops Live before the model check. You can still select a separate installation with -InstalledCheckout.
+
 ## 2027-01-02 — Local regression checks and separate preview updates
 
 ### Added
