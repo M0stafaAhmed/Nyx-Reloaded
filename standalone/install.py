@@ -174,10 +174,10 @@ def copy_models(source, files, models):
     return transfer(source, models, selected)
 
 
-def setup_data(root, previous):
+def setup_data(root, previous, *, confirmed=False):
     library, models, outputs = create_layout(root)
     pack = previous_large = None
-    if not previous.get("checkpoint"):
+    if not confirmed and not previous.get("checkpoint"):
         pack = folder("NYX private transfer folder [Enter for individual files or a fresh setup]: ")
         if pack:
             if not (pack / "NYX-PRIVATE-v1").is_file():
@@ -187,7 +187,7 @@ def setup_data(root, previous):
             previous_large = copy_models(pack, gguf_files(pack), models)
     if library.exists():
         library_at(library)
-    else:
+    elif not confirmed:
         source = folder("Private AI-Thinking folder with .git [Enter to defer]: ")
         if source:
             import_library(source, library)
@@ -196,7 +196,7 @@ def setup_data(root, previous):
         verify_gguf(model)
     if not available:
         print(f"NYX | Put your .gguf model in {models} and select it in NYX. Any filename works.")
-        if not previous.get("backup_tag"):
+        if not confirmed and not previous.get("backup_tag"):
             source = folder("Optional .gguf file to copy now [Enter to add later]: ")
             if source:
                 previous_large = copy_models(source.parent, [source], models)
@@ -205,7 +205,7 @@ def setup_data(root, previous):
         if Path(checkpoint).name != checkpoint or checkpoint.startswith(".") or not library.exists():
             raise ValueError("Check the configured private library and checkpoint")
         check_decision(direct(outputs / checkpoint))
-    elif library.exists():
+    elif library.exists() and not confirmed:
         if pack:
             source, = (pack / "outputs").iterdir()
             direct(source)
@@ -213,7 +213,7 @@ def setup_data(root, previous):
             source = folder("Merged Decision checkpoint directory [Enter for setup without guidance]: ")
         if source:
             checkpoint = import_decision(source, outputs, previous_large=previous_large)
-    if not (library.exists() and checkpoint):
+    if not confirmed and not (library.exists() and checkpoint):
         if input("Guided chat is not configured. Install in setup mode? [y/N] ").strip().lower() not in {"y","yes"}:
             raise ValueError("Stopped. Rerun with the private library and merged checkpoint.")
     llama = direct(root / "runtime/llama.cpp/llama-server.exe")
@@ -264,8 +264,14 @@ def default_data_root():
     return Path("D:/NYX") if Path("D:/").is_dir() else Path.home() / "NYX"
 
 
+def save_json(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf8") as tmp:
+        json.dump(data, tmp, indent=2)
+    Path(tmp.name).replace(path)
+
+
 def configure(args, mode, previous):
-    from standalone import local_setup
+    from standalone import github_restore, local_setup
 
     if previous:
         root = Path(previous["root"])
@@ -278,17 +284,47 @@ def configure(args, mode, previous):
     local_setup.check_root(root)
     print(f"NYX | Data location: {root}")
     print(f"NYX | Put your .gguf files directly in {root / 'models'}. Choose the model in NYX.")
-    port = args.port if args.port is not None else previous.get("port", 8899)
-    backend = args.backend or previous.get("llamaBackend") or ("Default" if previous else "CUDA")
+    # Keep unfinished choices separate from install.json, which means setup succeeded.
+    progress = direct(ROOT / ".nyx-tools/setup-progress.json")
+    marker = local_setup.direct(root / local_setup.MARKER)
+    pending = {}
+    guided = mode == "auto" and not args.source_root
+    if not previous and not args.plan:
+        if progress.is_file():
+            pending = json.loads(progress.read_bytes())
+            if (not isinstance(pending, dict) or pending.get("root") != str(root)
+                    or pending.get("mode") not in ("fresh", "manual", "github")
+                    or mode not in ("auto", pending["mode"]) or args.source_root or marker.exists()):
+                raise ValueError("Another setup is unfinished. Existing selection preserved.")
+            mode = pending["mode"]
+            if mode == "github":
+                release = pending.get("release")
+                if not isinstance(release, str) or (release != "latest" and not github_restore.TAG.fullmatch(release)):
+                    raise ValueError("Invalid saved backup selection.")
+                if args.github_release and not args.public_data:
+                    raise ValueError("An unfinished public restore cannot switch to a private backup.")
+                args.github_release = args.github_release or release
+                args.public_data = True
+        elif marker.is_file():
+            pending = json.loads(marker.read_bytes()).get("options", {})
+            if guided:
+                mode = "migrate"
+        elif guided and direct(root / ".nyx-restore-v2.tag").is_file():
+            # Old tag files pin the backup but do not record public download consent.
+            mode = "github"
+    if not isinstance(pending, dict):
+        raise ValueError("Invalid saved installation choices.")
+    defaults = previous or pending
+    port = args.port if args.port is not None else defaults.get("port", 8899)
+    backend = args.backend or defaults.get("llamaBackend") or ("Default" if previous else "CUDA")
+    if type(port) is not int:
+        raise ValueError("Invalid saved port.")
     if backend not in {"Default", "CUDA", "Vulkan"}:
         raise ValueError("Unknown saved GGUF backend. Check the NYX installation settings.")
-    guided = mode == "auto" and not args.source_root
-    if guided:
-        if local_setup.direct(root / local_setup.MARKER).is_file():
-            print("NYX | Found an interrupted copy. Checking the saved selection.")
-            mode = "migrate"
-        else:
-            mode, port, backend = local_setup.welcome(root, port, backend)
+    if guided and mode == "auto":
+        mode, port, backend = local_setup.welcome(root, port, backend)
+    elif guided:
+        print(f"NYX | Resuming {mode} setup. Checking the saved selection.")
     print(f"NYX | GGUF engine: {backend}. Decision: PyTorch CUDA. Local port: {port}.", flush=True)
     if backend == "CUDA":
         print("NYX | The GGUF server will check NVIDIA devices separately. No automatic switch to Vulkan.")
@@ -305,8 +341,10 @@ def configure(args, mode, previous):
         raise ValueError("A local copy is incomplete. Resume that copy or choose an empty destination.")
     receipt = {}
     seed = None
+    choices = dict(root=str(root), mode=mode, port=port, llamaBackend=backend)
     if mode == "migrate":
-        settings, seed = local_setup.prepare(root, source, receipt, preview=args.plan, guided=guided)
+        settings, seed = local_setup.prepare(root, source, receipt, preview=args.plan, guided=guided,
+                                             options=dict(port=port, llamaBackend=backend))
         if args.plan:
             print("NYX | Preview complete. No data copied and no application built.")
             return
@@ -318,7 +356,6 @@ def configure(args, mode, previous):
         settings = dict(root=str(root), checkpoint=None, portableLlama=True)
         print("NYX | Fresh installation. Guided chat is off until you add a library and checkpoint.")
     elif mode == "github":
-        from standalone.github_restore import restore
         requested = args.github_release or "latest"
         if not args.github_release:
             print("NYX | Public backup includes published chat history and settings.")
@@ -328,11 +365,15 @@ def configure(args, mode, previous):
         if requested == "latest" and previous.get("backup_tag"):
             requested = previous["backup_tag"]
             print("NYX | Keeping installed backup", requested, "Use a fresh data root for a different snapshot.")
-        checkpoint = restore(root, requested, receipt=receipt, public=args.public_data)
+        if args.public_data and not previous:
+            save_json(progress, dict(choices, release=requested))
+        checkpoint = github_restore.restore(root, requested, receipt=receipt, public=args.public_data)
         previous = dict(previous, checkpoint=checkpoint, backup_tag=receipt["tag"])
         settings = setup_data(root, previous)
     else:
-        settings = setup_data(root, previous)
+        settings = setup_data(root, previous or pending, confirmed=bool(pending))
+    if not previous and mode in ("fresh", "manual"):
+        save_json(progress, dict(choices, checkpoint=settings.get("checkpoint")))
     if backend != "Default":
         settings["llamaBackend"] = backend
     if "backup_tag" in previous:
@@ -348,9 +389,9 @@ def configure(args, mode, previous):
         subprocess.run([python, "-I", "-B", ROOT / "standalone/profile_transfer.py",
                         root, receipt["profile"]], cwd=ROOT, check=True)
     check_port(port)
-    with tempfile.NamedTemporaryFile(mode="w", dir=BASE, delete=False, encoding="utf8") as tmp:
-        json.dump(dict(port=port, **settings), tmp, indent=2)
-    Path(tmp.name).replace(CONFIG)
+    save_json(CONFIG, dict(port=port, **settings))
+    if progress.is_file() and mode in ("fresh", "manual", "github"):
+        progress.unlink()
     print(f"NYX | Saved installation settings. GGUF engine: {backend}. Models: {root / 'models'}", flush=True)
     if mode == "migrate":
         direct(root / local_setup.MARKER).unlink()

@@ -1,5 +1,12 @@
 # NYX changelog
 
+## 2027-01-02 — Resume interrupted Windows setup
+
+### Fixed
+
+- Rerunning the normal PowerShell installer now updates an unfinished Git checkout to the latest `main` before resuming, including after CUDA setup. This brings in the fix for the installation test that tried to acquire the running installer's lock.
+- Setup remembers confirmed choices, verifies existing copies and reuses compatible build output. A completed installation still starts with its saved settings.
+
 ## 2027-01-02 — Stream and verify local copies
 
 ### Changed

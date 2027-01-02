@@ -41,6 +41,8 @@ class LocalSetup(unittest.TestCase):
         self.prometheus = write(self.old / SAMPLE_MODEL, b"GGUF-sample")
         self.log = self.enterContext(patch("builtins.print"))
         self.enterContext(patch.object(install, "ROOT", self.checkout))
+        self.enterContext(patch.object(install, "BASE", self.checkout / ".nyx"))
+        self.enterContext(patch.object(install.build, "CANDIDATE", self.checkout / ".nyx"))
         self.enterContext(patch.object(setup_cuda, "LEGACY", self.disk / "old-studio/cache/uv/archive-v0"))
         self.enterContext(patch.object(local.legacy_cache, "windows_uv_archive", return_value=None))
 
@@ -367,7 +369,7 @@ class LocalSetup(unittest.TestCase):
             local.check_target(self.disk / "live")
         self.assertEqual(protected.read_bytes(), b"existing")
 
-    def wizard(self, *answers):
+    def wizard(self, *answers, interrupt=False):
         # Use the production argument parser with no paths, flags or selected port.
         base = self.checkout / ".nyx"
         base.mkdir(parents=True, exist_ok=True)
@@ -377,8 +379,124 @@ class LocalSetup(unittest.TestCase):
              patch.object(install, "check_port", side_effect=lambda port: port), \
              patch.object(install.build, "main") as build, patch.object(sys, "argv", ["install.py"]), \
              patch("builtins.input", side_effect=answers):
+            if interrupt:
+                build.side_effect = InterruptedError("build interrupted")
             install.main()
             return json.loads(install.CONFIG.read_bytes()), build
+
+    def test_resume_older_copy_after_cuda_without_reselecting_or_recopying(self):
+        # An existing installation stopped at the test suite. Its old marker
+        # has the selection but no COPY/DATA, port or backend fields.
+        local.apply(local.inspect(self.old, self.new), None, {})
+        python = install.build.cuda_python()
+        for path in (install.BASE / ".nyx-installer", python, python.parents[1] / ".nyx-setup",
+                     python.parents[1] / ".nyx-ready"):
+            write(path)
+        before = snapshot(self.new / "models")
+        with patch.object(local, "package_plan", side_effect=AssertionError("package scan")), \
+             patch.object(transfer, "stream_copy", side_effect=AssertionError("copied twice")), \
+             patch.object(discovery, "search", side_effect=AssertionError("disk scan")), \
+             patch.object(install, "sha", wraps=install.sha) as sha:
+            cfg, build = self.wizard()
+        build.assert_called_once_with(installer=True, seed=None, reuse_minor=None)
+        self.assertEqual([c.args[0] for c in sha.call_args_list], [self.prometheus, self.new / SAMPLE_MODEL])
+        self.assertEqual(snapshot(self.new / "models"), before)
+        self.assertEqual(cfg["root"], str(self.new))
+        self.assertFalse((self.new / local.MARKER).exists())
+
+    def test_resume_partial_migration_keeps_explicit_choices_and_only_copies_missing(self):
+        other = write(self.old / "models/Z.gguf", b"GGUF-new")
+        original = transfer.stream_copy
+        def interrupt(src, dst):
+            if src == other:
+                raise InterruptedError("copy interrupted")
+            return original(src, dst)
+        with patch.object(local, "package_plan", return_value=None), \
+             patch.object(transfer, "stream_copy", side_effect=interrupt), self.assertRaises(InterruptedError):
+            self.wizard("v", "p", "9080", "1", "a", "DATA")
+        self.assertTrue((self.new / SAMPLE_MODEL).exists())
+        with patch.object(local, "package_plan", side_effect=AssertionError("DATA package scan")), \
+             patch.object(transfer, "stream_copy", wraps=original) as copied:
+            cfg, build = self.wizard()
+        self.assertEqual([c.args[0] for c in copied.call_args_list], [other])
+        self.assertEqual((cfg["port"], cfg["llamaBackend"]), (9080, "Vulkan"))
+        build.assert_called_once_with(installer=True, seed=None, reuse_minor=None)
+
+    def test_resume_rejects_same_size_corruption_before_build(self):
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("1", "DATA", interrupt=True)
+        modified = write(self.new / SAMPLE_MODEL, b"GGUF-broken")
+        self.assertEqual(modified.stat().st_size, self.prometheus.stat().st_size)
+        with self.assertRaisesRegex(ValueError, "Different destination preserved"):
+            self.wizard()
+        self.assertTrue((self.new / local.MARKER).exists())
+        self.assertEqual(modified.read_bytes(), b"GGUF-broken")
+        self.assertEqual(self.prometheus.read_bytes(), b"GGUF-sample")
+
+    def test_resume_copy_rechecks_local_packages_if_gpu_not_ready(self):
+        with patch.object(local, "package_plan", return_value=13) as verify:
+            with self.assertRaises(InterruptedError):
+                self.wizard("1", "COPY", interrupt=True)
+            cfg, build = self.wizard()
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(cfg["llamaBackend"], "CUDA")
+        build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=13)
+
+    def test_legacy_copy_still_needs_consent_before_package_import(self):
+        local.apply(local.inspect(self.old, self.new), None, {})
+        with patch.object(local, "package_plan", return_value=None), self.assertRaisesRegex(ValueError, "Cancelled"):
+            self.wizard("")
+        self.assertTrue((self.new / local.MARKER).exists())
+
+    def test_resume_fresh_or_confirmed_manual_after_interrupted_build(self):
+        for options in (("v", "p", "9081", "2"), ("v", "p", "9081", "4", "", "", "", "y")):
+            with self.subTest(options=options):
+                self.new = self.disk / ("setup-" + options[3])
+                self.checkout = self.new / "source/NYX-Windows"
+                with patch.object(install, "ROOT", self.checkout):
+                    with self.assertRaises(InterruptedError):
+                        self.wizard(*options, interrupt=True)
+                    cfg, _ = self.wizard()
+                self.assertEqual((cfg["port"], cfg["llamaBackend"]), (9081, "Vulkan"))
+                self.assertFalse((self.checkout / ".nyx-tools/setup-progress.json").exists())
+
+    def test_legacy_backup_tag_alone_never_grants_public_restore_consent(self):
+        write(self.new / ".nyx-restore-v2.tag", b"nyx-v2-" + b"b" * 24)
+        with patch.object(local.github_restore, "restore", side_effect=AssertionError("unexpected download")), \
+             self.assertRaisesRegex(ValueError, "Cancelled before download"):
+            self.wizard("")
+
+    def test_resume_confirmed_public_restore_uses_existing_release(self):
+        tag = "nyx-v2-" + "a" * 24
+        def respond(root, requested, *, receipt, public):
+            self.assertTrue(public)
+            self.assertIn(requested, ("latest", tag))
+            (root / ".nyx-restore-v2.tag").write_text(tag)
+            receipt["tag"] = tag
+            return "checkpoint"
+        with patch.object(local.github_restore, "restore", side_effect=respond), \
+             patch.object(install, "setup_data", return_value={"root": str(self.new)}):
+            with self.assertRaises(InterruptedError):
+                self.wizard("3", "RESTORE", interrupt=True)
+            cfg, _ = self.wizard()
+        self.assertEqual(cfg["backup_tag"], tag)
+        self.assertFalse((self.new / ".nyx-restore-v2.tag").exists())
+
+    def test_refresh_updates_build_outputs_but_keeps_python_and_old_wheel(self):
+        base = self.checkout / ".nyx"
+        wheel = write(base / "wheels/previous.whl")
+        ready = write(base / ".wheel-ready")
+        gpu = write(base / "venv-example/.nyx-ready")
+        python = write(gpu.parent / "Scripts/python.exe")
+        install.build.refresh_build(base)
+        self.assertTrue(ready.exists())
+        (base / ".rebuild-required").mkdir()
+        install.build.refresh_build(base)
+        self.assertEqual(python.read_bytes(), b"content")
+        for item in (wheel, ready, gpu):
+            self.assertFalse(item.exists())
+            self.assertEqual(len(list(base.glob("previous-build-*/" + item.relative_to(base).as_posix()))), 1)
+        self.assertFalse((base / ".rebuild-required").exists())
 
     def test_no_arguments_detect_copy_verify_313_save_cuda_and_port(self):
         for spec in setup_cuda.TORCH:

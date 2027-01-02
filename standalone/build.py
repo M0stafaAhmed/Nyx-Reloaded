@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,25 @@ def prepare_cuda_python(uv, reuse_minor):
     (gpu / ".nyx-setup").touch(exist_ok=False)
 
 
+def refresh_build(base):
+    """Retire stale build outputs once after a source update. Preserve the environments."""
+    pending = base / ".rebuild-required"
+    if not pending.exists():
+        return
+    paths = [base / ".wheel-ready", base / "wheels", *base.glob("venv-*/.nyx-ready")]
+    if not pending.is_dir() or any(p.resolve() != p for p in [pending, *paths]):
+        raise ValueError("Unexpected build path. Existing files preserved.")
+    print("NYX | Application files changed. Rebuilding with the existing tools and environments.")
+    saved = Path(tempfile.mkdtemp(prefix="previous-build-", dir=base))
+    for path in paths:
+        if path.exists():
+            target = saved / path.relative_to(base)
+            target.parent.mkdir(exist_ok=True)
+            path.rename(target)
+    # Retain the flag until all moves finish so an interrupted refresh can resume.
+    pending.rmdir()
+
+
 def main(*, installer=False, seed=None, reuse_minor=None):
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("Use the Python 3.12 installer. CUDA Python is selected separately.")
@@ -89,6 +109,8 @@ def main(*, installer=False, seed=None, reuse_minor=None):
     for path in (APP / "node_modules", APP / "dist", wheels, VENV, PYTHON, done):
         if path.resolve() != path and os.name == "nt":
             raise SystemExit(f"Refusing redirected build path: {path}")
+    if resume:
+        refresh_build(CANDIDATE)
     if not (resume and done.is_file()):
         print("NYX | Preparing interface dependencies. Missing npm packages may download.", flush=True)
         run(npm, "ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", cwd=APP)

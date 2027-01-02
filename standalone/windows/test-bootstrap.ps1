@@ -26,7 +26,9 @@ try {
             throw "Unexpected migration result on attempt $attempt."
         }
         $target = Join-Path $root 'source/NYX-Windows'
-        $git = Join-Path $target '.nyx-tools/git-e9a9cad9be79/cmd/git.exe'
+        $pin = (Get-Content -LiteralPath (Join-Path $target 'standalone/windows/tools.json') -Raw | ConvertFrom-Json).git
+        $gitDir = Join-Path $target ('.nyx-tools/git-' + $pin.sha256.Substring(0,12))
+        $git = Join-Path $gitDir $pin.exe
         $head = & $git -C $target rev-parse HEAD
         if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong installed revision' }
         if ((Test-Path -LiteralPath (Join-Path $root 'decision')) -or
@@ -35,6 +37,7 @@ try {
             throw 'Preview changed data or built the application.'
         }
     }
+    & (Join-Path $PSScriptRoot 'test-resume.ps1') -GitDirectory $gitDir
     Write-Host 'PASS real bootstrap, initial discovery and second preview on the same checkout.'
 } finally {
     Set-Location -LiteralPath $original.Path

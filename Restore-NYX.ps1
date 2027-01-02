@@ -3,7 +3,7 @@
 param(
     [ValidatePattern('^(latest|[a-f0-9]{40})$')][string]$Revision = 'latest',
     [ValidatePattern('^(latest|nyx-v2-[a-f0-9]{24})$')][string]$Tag = 'latest',
-    [int]$Port = 8899,
+    [int]$Port,
     [ValidateSet('Auto','Fresh','Migrate','GitHub','Manual')][string]$Mode = 'Auto',
     [string]$DataRoot, [string]$SourceRoot, [string]$SearchRoot, [switch]$Plan,
     [switch]$NoStart,
@@ -39,6 +39,11 @@ $parent = Join-Path $root 'source'
 $target = Join-Path $parent 'NYX-Windows'
 $url = 'https://github.com/M0stafaAhmed/Nyx-Reloaded.git'
 $branch = 'main'
+# Trust pin for the bootstrap tool only. NYX itself always resolves the requested branch or revision.
+$gitSha = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
+foreach ($key in 'GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY') {
+    if (Test-Path "Env:$key") { throw "Open a clean PowerShell session without $key." }
+}
 foreach ($directory in $root,(Join-Path $root 'models'),$parent,$target) {
     if (Test-Path -LiteralPath $directory) {
         $item = Get-Item -Force -LiteralPath $directory
@@ -58,7 +63,6 @@ if ($newCheckout) {
     [void](New-Item -ItemType Directory -Path $tmp)
     try {
         # Only the bootstrap dependency is pinned. Git resolves the branch once per clone.
-        $gitSha = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
         $gitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip'
         $NyxTools = Join-Path $tmp '.nyx-tools'
         $gitDir = Join-Path $NyxTools ("git-" + $gitSha.Substring(0,12))
@@ -113,26 +117,109 @@ if ($newCheckout) {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
     }
 }
-# Verify the checkout before resuming. Only an unbuilt preview can fast-forward.
-$git = Join-Path $target '.nyx-tools/git-e9a9cad9be79/cmd/git.exe'
-if (!(Test-Path -LiteralPath $git -PathType Leaf) -or !(Test-Path -LiteralPath (Join-Path $target '.git') -PathType Container)) {
+# Find the installed Git from this checkout's tool pin, even after a bootstrap upgrade.
+$tools = Join-Path $target '.nyx-tools'
+$build = Join-Path $target '.nyx'
+$cfgPath = Join-Path $build 'install.json'
+$lock = Join-Path $tools 'setup.lock'
+foreach ($path in $tools,$build,$lock,$cfgPath,(Join-Path $target '.git')) {
+    if ((Test-Path -LiteralPath $path) -and
+        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Linked path preserved: $path"
+    }
+}
+$manifest = Join-Path $target 'standalone/windows/tools.json'
+if (!(Test-Path -LiteralPath $manifest -PathType Leaf) -or
+    !(Test-Path -LiteralPath (Join-Path $target '.git') -PathType Container)) {
     throw "Existing folder preserved. Expected a NYX Windows Git installation in $target."
 }
-$origin = & $git -C $target remote get-url origin
-if ($LASTEXITCODE -ne 0 -or $origin -ne $url) { throw 'Unexpected checkout origin. Folder preserved.' }
-$current = & $git -C $target branch --show-current
-if ($LASTEXITCODE -ne 0 -or $current -cne $branch) { throw 'Unexpected checkout branch. Folder preserved.' }
-$head = & $git -C $target rev-parse HEAD
-if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[a-f0-9]{40}$') { throw 'Cannot read checkout revision.' }
-$changes = & $git -C $target status --porcelain=v1 --untracked-files=no
-if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Check local edits before continuing.' }
+$pin = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).git
+if ($pin.sha256 -notmatch '^[a-f0-9]{64}$' -or $pin.exe -ne 'cmd/git.exe') { throw 'Invalid Git tool pin.' }
+$git = $null
+foreach ($digest in $gitSha,$pin.sha256) {
+    $gitDir = Join-Path $tools ('git-' + $digest.Substring(0,12))
+    if (!(Test-Path -LiteralPath $gitDir)) { continue }
+    $candidate = Join-Path $gitDir $pin.exe
+    if (((Get-Item -LiteralPath $gitDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        !(Test-Path -LiteralPath $candidate -PathType Leaf) -or
+        (Get-Content -LiteralPath (Join-Path $gitDir '.nyx-sha256') -Raw).Trim() -ne $digest) {
+        throw 'Unrecognized Git tool folder. Existing files preserved.'
+    }
+    $git = $candidate
+    break
+}
+if (!$git) { throw 'Expected the portable Git installed by NYX. Folder preserved.' }
 $extra = @{}
 if ($Backend) { $extra.Backend = $Backend }
-if ($Revision -ne 'latest' -and $head -ne $Revision) { throw 'Existing source revision preserved.' }
-$cfgPath = Join-Path $target '.nyx/install.json'
-$hasBuild = Test-Path -LiteralPath (Join-Path $target '.nyx')
-$copyStarted = (Test-Path -LiteralPath (Join-Path $root '.nyx-local-copy.json')) -or
-    (Test-Path -LiteralPath (Join-Path $root '.nyx-restore-v2.tag'))
+if ($PSBoundParameters.ContainsKey('Port')) { $extra.Port = $Port }
+
+function Sync-NyxCheckout {
+    param([switch]$Update)
+    $origin = & $git -C $target remote get-url origin
+    if ($LASTEXITCODE -ne 0 -or $origin -ne $url) { throw 'Unexpected checkout origin. Folder preserved.' }
+    $current = & $git -C $target branch --show-current
+    if ($LASTEXITCODE -ne 0 -or $current -cne $branch) { throw 'Unexpected checkout branch. Folder preserved.' }
+    $head = & $git -C $target rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[a-f0-9]{40}$') { throw 'Cannot read checkout revision.' }
+    $changes = & $git -C $target status --porcelain=v1 --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Check local edits before continuing.' }
+    if ($Revision -ne 'latest' -and $head -ne $Revision) { throw 'Existing source revision preserved.' }
+    if (!$Update) { return $head }
+    if (Test-Path -LiteralPath $cfgPath) { throw 'Setup completed elsewhere. Rerun the same command.' }
+    if ((Test-Path -LiteralPath $build) -and
+        !(Test-Path -LiteralPath (Join-Path $build '.nyx-installer') -PathType Leaf)) {
+        throw 'Unrecognized build preserved. Expected a NYX installer build.'
+    }
+    foreach ($state in 'MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-merge','rebase-apply','BISECT_START','index.lock','info/sparse-checkout') {
+        if (Test-Path -LiteralPath (Join-Path $target ".git/$state")) {
+            throw 'Finish the active Git operation or use a complete checkout.'
+        }
+    }
+    $initial = & $git -C $target config --local --get nyx.bootstrapRevision
+    if ($LASTEXITCODE -ne 0 -or $initial -notmatch '^[a-f0-9]{40}$') { throw 'Unrecognized checkout preserved.' }
+    & $git -C $target merge-base --is-ancestor $initial $head
+    if ($LASTEXITCODE -ne 0) { throw 'Unexpected local history. Checkout preserved.' }
+    Write-Host "NYX | Checking $branch before resuming setup from $head."
+    & $git -C $target fetch --no-tags origin "refs/heads/$branch" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Cannot check $branch. Rerun the same command when connected." }
+    $next = & $git -C $target rev-parse --verify FETCH_HEAD
+    if ($LASTEXITCODE -ne 0 -or $next -notmatch '^[a-f0-9]{40}$') { throw "Missing $branch revision." }
+    if ($head -eq $next) { return $head }
+    & $git -C $target merge-base --is-ancestor $head $next
+    if ($LASTEXITCODE -ne 0) { throw "Local history differs from $branch. Checkout preserved." }
+    $paths = & $git -C $target diff --name-only --no-renames $head $next
+    if ($LASTEXITCODE -ne 0 -or ($paths -match '^(\.nyx(-tools)?|studio/frontend/(dist|node_modules))/')) {
+        throw 'Cannot update over local runtime files.'
+    }
+    # A change to build inputs invalidates the old wheel even if setup stops just after the merge.
+    if ((Test-Path -LiteralPath $build) -and
+        ($paths -match '^(studio/|native_r4/|r2/|unsloth/|pyproject\.toml$|uv\.lock$|standalone/(setup_cuda\.py|windows-.*-observed\.txt)$)')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $build '.rebuild-required'))
+    }
+    & $git -C $target -c core.longpaths=true merge --ff-only --no-overwrite-ignore $next | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Setup update stopped. Review the Git error.' }
+    $head = & $git -C $target rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -ne $next) { throw 'Unexpected setup revision.' }
+    $changes = & $git -C $target status --porcelain=v1 --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Setup files changed during update. Review local edits.' }
+    return $head
+}
+
+$update = !$newCheckout -and $Revision -eq 'latest' -and !$Plan -and !(Test-Path -LiteralPath $cfgPath)
+$guard = $null
+try {
+    if ($update) {
+        try {
+            $guard = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            throw 'Cannot acquire the setup lock. Finish any active setup and rerun the same command.'
+        }
+    }
+    $head = Sync-NyxCheckout -Update:$update
+} finally {
+    # The Python installer acquires the very same lock for its data and build phases.
+    if ($guard) { $guard.Dispose() }
+}
 if (!$newCheckout -and (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
     $saved = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($saved.root -ne $root -or $Mode -ne 'Auto' -or $Plan -or $SourceRoot -or $SearchRoot) {
@@ -140,40 +227,17 @@ if (!$newCheckout -and (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
     }
     Write-Host "NYX | Already installed. Keeping your files and settings. Use Settings > About for updates."
     if (!$NoStart) {
-        if ($PSBoundParameters.ContainsKey('Port')) { $extra.Port = $Port }
         & (Join-Path $target 'Start-NYX.ps1') @extra
     }
     return
 }
-if (!$newCheckout -and $Revision -eq 'latest' -and !$hasBuild -and !$copyStarted -and !$Plan) {
-    $initial = & $git -C $target config --local --get nyx.bootstrapRevision
-    if ($LASTEXITCODE -ne 0 -or $initial -notmatch '^[a-f0-9]{40}$') {
-        throw "Unrecognized checkout preserved. Run Install-NYX.ps1 from $target."
-    }
-    & $git -C $target merge-base --is-ancestor $initial $head
-    if ($LASTEXITCODE -ne 0) { throw 'Unexpected local history. Checkout preserved.' }
-    Write-Host 'NYX | Reusing your preview checkout. Checking for newer setup files on main.'
-    & $git -C $target fetch --no-tags origin main
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot check main. Retry or use the existing Install-NYX.ps1.' }
-    $next = & $git -C $target rev-parse --verify FETCH_HEAD
-    if ($LASTEXITCODE -ne 0 -or $next -notmatch '^[a-f0-9]{40}$') { throw 'Missing main revision.' }
-    & $git -C $target merge-base --is-ancestor $head $next
-    if ($LASTEXITCODE -ne 0) { throw 'Local history differs from main. Checkout preserved.' }
-    if ($head -ne $next) {
-        & $git -C $target -c core.longpaths=true merge --ff-only $next
-        if ($LASTEXITCODE -ne 0) { throw 'Setup update stopped. Review the Git error.' }
-        $head = & $git -C $target rev-parse HEAD
-        if ($LASTEXITCODE -ne 0 -or $head -ne $next) { throw 'Unexpected setup revision.' }
-    }
-} elseif (!$newCheckout) {
-    Write-Host 'NYX | Keeping the existing checkout for preview, pinned revision or interrupted setup.'
-}
+if ($update) { Write-Host "NYX | Resuming setup with the latest $branch." }
 Write-Host "NYX | $branch at $head"
 $installer = Join-Path $target 'Install-NYX.ps1'
 if (!(Test-Path -LiteralPath (Join-Path $target 'standalone/local_setup.py') -PathType Leaf)) {
     if ($Mode -ne 'GitHub') { throw 'This revision predates local migration. Use a fresh checkout of main.' }
-    & $installer -FromGitHub -Tag $Tag -Port $Port -NoStart:$NoStart
+    & $installer -FromGitHub -Tag $Tag -NoStart:$NoStart @extra
 } else {
     & $installer -Mode $Mode -DataRoot $root -SourceRoot $SourceRoot -SearchRoot $SearchRoot `
-        -Plan:$Plan -Tag $Tag -Port $Port -NoStart:$NoStart @extra
+        -Plan:$Plan -Tag $Tag -NoStart:$NoStart @extra
 }

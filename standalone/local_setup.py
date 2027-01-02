@@ -239,7 +239,7 @@ def model_selection(source, saved=None):
         print("Choose listed numbers, A, S or Q.")
 
 
-def inspect(source, root, profile=None, saved_models=None):
+def inspect(source, root, profile=None, saved_models=None, *, verify_models=True):
     check_root(source)
     check_root(root)
     if (source.is_relative_to(root) or root.is_relative_to(source)
@@ -257,7 +257,7 @@ def inspect(source, root, profile=None, saved_models=None):
         install.verify_gguf(model)
         staged = direct(root / MODELS / model.name)
         if staged.exists() and (staged.stat().st_size != model.stat().st_size
-                                or install.sha(staged) != install.sha(model)):
+                                or (verify_models and install.sha(staged) != install.sha(model))):
             raise ValueError(f"Conflicting model at {staged}. Both files preserved.")
         plan.add(model, MODELS / model.name)
     for folder, dest in (("decision/models", "decision/models"),
@@ -364,7 +364,7 @@ def restore_library(plan):
         github_restore.ensure_library(plan.root, public=True)
 
 
-def apply(plan, checkpoint, receipt):
+def apply(plan, checkpoint, receipt, *, options=None):
     root = plan.root
     marker = direct(root / MARKER)
     check_target(root, resuming=marker.exists())
@@ -373,11 +373,15 @@ def apply(plan, checkpoint, receipt):
     root.mkdir(parents=True, exist_ok=True)
     if marker.exists():
         previous = json.loads(marker.read_bytes())
+        if previous.pop("options", options) != options:
+            raise ValueError("Copy options changed during setup. Rerun the same command.")
         # Early markers included the model files in the snapshot only.
         previous.setdefault("models", record["models"])
         if previous != record:
             raise ValueError("Different source, selection or changed snapshot. Keep this copy and use an empty destination.")
     else:
+        if options:
+            record["options"] = options
         with tempfile.TemporaryDirectory(dir=root) as work:
             tmp = Path(work) / "selection.json"
             tmp.write_text(json.dumps(record), encoding="utf8")
@@ -454,16 +458,33 @@ def package_plan(source, variant, *, preview):
     return minor if "torch" in verified else None
 
 
-def prepare(root, source, receipt, *, preview=False, guided=False):
+def ready_environment():
+    python = install.build.cuda_python()
+    gpu = python.parents[1]
+    return all(direct(p).is_file() for p in (install.BASE / ".nyx-installer", python,
+                                             gpu / ".nyx-setup", gpu / ".nyx-ready"))
+
+
+def prepare(root, source, receipt, *, preview=False, guided=False, options=None):
     marker = direct(root / MARKER)
     check_target(root, resuming=marker.exists())
     prior = json.loads(marker.read_bytes()) if marker.exists() else None
+    # On retry transfer() verifies both hashes before reusing a file. A preview
+    # never calls transfer(), so it still checks existing models here.
     plan = inspect(source, root, Path(prior["profile"]) if prior else None,
-                   prior.get("models") if prior else None)
+                   prior.get("models") if prior else None, verify_models=preview or not prior)
     plan.describe()
     variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
     print("NYX | Missing dependencies and the required AI-Thinking revision may need internet.")
-    if preview or guided:
+    saved = prior.get("options", {}) if prior else {}
+    if not isinstance(saved, dict):
+        raise ValueError("Invalid saved copy options. Existing copy preserved.")
+    answer = saved.get("packages")
+    if answer is not None and answer not in ("COPY", "DATA"):
+        raise ValueError("Unknown saved package choice. Existing copy preserved.")
+    ready = bool(prior and not preview and ready_environment())
+    review = preview or (guided and not ready and not answer)
+    if review:
         if variant in {"cu126", "cu128"}:
             verified_minor = package_plan(source, variant, preview=True)
         else:
@@ -483,12 +504,24 @@ def prepare(root, source, receipt, *, preview=False, guided=False):
     else:
         print("NYX | No complete checkpoint. Guided chat will be off.")
     print("NYX | Stop the old server and training. Use only your own trusted installation.")
-    print("NYX | COPY imports the listed data and reuses compatible local packages.")
-    print("NYX | DATA imports the same data without reusing the selected installation's packages.")
-    answer = input("Type COPY or DATA to proceed, or press Enter to cancel: ").strip().upper()
-    if answer not in ("COPY", "DATA"):
-        raise ValueError("Cancelled before copying.")
-    if answer == "COPY":
-        receipt["reuse_minor"] = verified_minor if guided else package_plan(source, variant, preview=False)
-    print("NYX | Copying and verifying your selection. The original folder stays in place.", flush=True)
-    return apply(plan, checkpoint, receipt), source if answer == "COPY" else None
+    if ready:
+        # Early markers did not record COPY vs DATA. Neither needs another
+        # package import once the installer has already prepared CUDA.
+        print("NYX | Reusing the prepared CUDA environment. GPU and installation tests will run again.")
+    elif answer:
+        print("NYX | Resuming the confirmed selection:", answer)
+    else:
+        print("NYX | COPY imports the listed data and reuses compatible local packages.")
+        print("NYX | DATA imports the same data without reusing the selected installation's packages.")
+        answer = input("Type COPY or DATA to proceed, or press Enter to cancel: ").strip().upper()
+        if answer not in ("COPY", "DATA"):
+            raise ValueError("Cancelled before copying.")
+    seed = source if answer == "COPY" and not ready else None
+    if seed:
+        receipt["reuse_minor"] = verified_minor if review else package_plan(source, variant, preview=False)
+    selection = saved or dict(options or {}, packages=answer)
+    if prior:
+        print("NYX | Verifying existing files with SHA-256. Only missing files will be copied.", flush=True)
+    else:
+        print("NYX | Copying and verifying your selection. The original folder stays in place.", flush=True)
+    return apply(plan, checkpoint, receipt, options=selection), seed
