@@ -37,6 +37,9 @@ def main():
             build.prepare_cuda_python(uv, minor)
             target = build.cuda_python()
             gpu = target.parents[1]
+            for line in (gpu / "pyvenv.cfg").read_text(encoding="utf-8").splitlines():
+                if line.startswith("version_info = "):
+                    print("Managed CUDA Python", line)
             assert cache.runtime_minor(gpu) == 13 and (gpu / ".nyx-setup").is_file()
             assert not (gpu / ".nyx-ready").exists()
             with tempfile.TemporaryDirectory(dir=base) as stage:

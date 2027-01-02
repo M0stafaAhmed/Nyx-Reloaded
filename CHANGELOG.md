@@ -1,5 +1,11 @@
 # NYX changelog
 
+## 2027-01-02 — Recognize Windows managed Python versions
+
+### Fixed
+
+- Setup now recognizes both 3.13 and 3.13.18 in the CUDA environment configuration. This also covers managed Python 3.12 installations.
+
 ## 2027-01-02 — Match CUDA Python to the local Torch package
 
 ### Added

@@ -76,7 +76,9 @@ def runtime_minor(env):
     if (env.resolve() != env or redirected(env) or not config.is_file()
             or redirected(config) or config.resolve() != config):
         raise ValueError("Unrecognized CUDA environment. Preserving it unchanged.")
-    match = re.search(r"(?m)^version(?:_info)?\s*=\s*3\.(\d+)\.", config.read_text(encoding="utf-8"))
+    # uv uses e.g. 3.13 for a managed minor link and 3.13.18 for an exact interpreter.
+    versions = re.findall(r"(?m)^version(?:_info)?[ \t]*=[ \t]*(.*)$", config.read_text(encoding="utf-8"))
+    match = re.fullmatch(r"3\.([0-9]{1,2})(?:\.[0-9]+)?", versions[0].strip()) if len(versions) == 1 else None
     if not match or int(match[1]) not in SUPPORTED_MINORS:
         raise ValueError("Unsupported CUDA Python. Existing installation preserved.")
     return int(match[1])

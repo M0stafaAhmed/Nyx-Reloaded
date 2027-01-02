@@ -92,6 +92,18 @@ class RuntimeSelection(unittest.TestCase):
         self.assertEqual(self.select()[0], 12)
         self.assertEqual(self.select(13)[0], 13)
 
+    def test_uv_managed_minor_link_and_exact_interpreter(self):
+        self.gpu.mkdir()
+        config = self.gpu / "pyvenv.cfg"
+        for version, expected in (("3.13", 13), ("3.12", 12), ("3.13.18", 13), ("3.12.16", 12)):
+            with self.subTest(version=version):
+                config.write_text(f"uv = 0.13.15\nversion_info = {version}\ninclude-system-site-packages = false\n")
+                self.assertEqual(cache.runtime_minor(self.gpu), expected)
+        for version in ("3.13t", "3.13.", "3.11", "3.14.0", "3.13\nversion = 3.12.16"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                config.write_text(f"version_info = {version}\n")
+                cache.runtime_minor(self.gpu)
+
     def test_installed_interpreter_is_never_replaced(self):
         self.gpu.mkdir()
         config = self.gpu / "pyvenv.cfg"
