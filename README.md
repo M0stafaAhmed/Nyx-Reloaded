@@ -23,7 +23,7 @@ Setup prepares a private copy of the tools and downloads the source from `main`.
 | **3 · GitHub** | Restore the published backup including its chats and settings. You will be asked to confirm. GGUF files are separate. |
 | **4 · Advanced** | Choose a transfer folder or individual files. |
 
-If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all or `S` to skip. Copying leaves the old files in place. A separate preview command is optional.
+If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all or `S` to skip. Copying leaves the old files in place. A separate preview command is optional. Both COPY and DATA choose the [Windows file copy settings](standalone/INSTALL.md#automatic-windows-file-copying) automatically and verify the copied files.
 
 **Where do my models go?** Put your `.gguf` files directly in the models folder printed by setup, usually `D:\NYX\models` or `$env:USERPROFILE\NYX\models`. Keep their filenames. Open the local address shown, usually `http://127.0.0.1:8899`, and select your model in NYX.
 

@@ -61,6 +61,16 @@ If both `data/nyx` and `data/studio` are present, choose one. The installer neve
 
 If interrupted, run the same installer again. A recorded local copy remembers its source, profile, checkpoint and selected GGUF names. NYX checks the recorded source and verifies existing files before reusing them. Changed inputs or conflicting files stop the copy. Keep both folders and use a clean destination if they disagree. After startup, verify the selected model, assisted chat, history, datasets and training runs before retiring the old folder. An application rollback does not undo a data migration.
 
+### Automatic Windows file copying
+
+Choose COPY or DATA as usual. Both transfer the same approved files. The choice controls package reuse. After confirmation, NYX checks whether the transfer has large files or enough files in one directory to justify checking the disks. It can use the system Robocopy without installing another utility. No administrator prompt is required. Preview does not run a copy or start a hardware query for the file transfer.
+
+- Large files use one unbuffered stream (`/J`). The initial threshold is 128 MiB, or 64 MiB when available memory is below 4 GiB or unknown.
+- Batches of 32 or more smaller files in the same source and destination folders can use `/MT` on identified solid-state storage. The cap is two streams on one SSD, four on one NVMe disk or two SSDs and eight on separate NVMe disks. NYX also caps concurrency by available RAM and logical processor count. Separate drive letters can share a physical disk.
+- Small selections, rotational disks and unknown storage use individual copies for the smaller files. Missing Robocopy also selects the individual copier. These settings are conservative limits. Actual performance depends on the files, hardware and verification time.
+- Robocopy receives explicit names and writes only to an empty temporary directory in the destination. It never mirrors, moves or deletes source files. Two retries with a one-second delay are allowed. NYX checks the exact list, source metadata, file sizes and SHA-256 before publishing a batch. A failure stops the transfer. The next run verifies completed files and recopies unfinished files from the beginning.
+- The summary includes copying and verification. It excludes the separate profile export, Git library import, package installation and build. These operations keep their own validation rules.
+
 ## NYX Studio updates
 
 The Windows installation created by `Restore-NYX.ps1` uses Git on `main`. Its bundled Git, Node and Python handle updates for the signed-in owner on the installation computer. The channel checks only `https://github.com/M0stafaAhmed/Nyx-Reloaded.git`. It never downloads a personal backup, retrains a model or replaces the GPU environment. The portable GGUF runtime and the AI-Thinking data have separate lifecycles.

@@ -13,6 +13,8 @@ on:
       - 'standalone/windows/**'
       - 'standalone/discovery.py'
       - 'standalone/local_setup.py'
+      - 'standalone/transfer.py'
+      - 'standalone/test_transfer.py'
       - 'standalone/install.py'
       - 'standalone/build.py'
       - 'standalone/legacy_cache.py'
@@ -49,7 +51,9 @@ jobs:
         shell: powershell
         run: .\standalone\windows\test-llama-cuda.ps1
       - name: Test file discovery, safe copying, profiles and package reuse
-        run: python -B -m unittest -v standalone.test_local_setup standalone.test_github_sync standalone.test_legacy_cache standalone.test_profile_transfer standalone.test_runtime_python standalone.test_cuda
+        run: python -B -m unittest -v standalone.test_transfer standalone.test_local_setup standalone.test_github_sync standalone.test_legacy_cache standalone.test_profile_transfer standalone.test_runtime_python standalone.test_cuda
+      - name: Exercise and measure the real Windows copy engines
+        run: python -B -m standalone.windows.check_transfer
       - name: Test a managed 3.13 CUDA environment from a 3.12 installer
         run: python -B -m standalone.windows.check_runtime_python
       - name: Run the real Windows bootstrap and repeat the file discovery preview

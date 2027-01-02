@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from standalone import discovery, github_restore, github_sync, install, legacy_cache, profile_transfer
+from standalone.transfer import direct, publish, stamp, transfer
 
 LIBRARY = Path("library/AI/AI-Thinking")
 MODELS = Path("models")
@@ -23,13 +24,6 @@ def check_root(root):
     github_sync.check_root(root)
     if not root.is_absolute() or str(root).startswith("\\\\"):
         raise ValueError("Use a full NYX data folder path.")
-
-
-def direct(path):
-    install.direct(path)
-    if path.exists() and legacy_cache.redirected(path):
-        raise ValueError(f"Redirected path preserved: {path}")
-    return path
 
 
 def profiles(root):
@@ -154,32 +148,6 @@ def has_data(folder):
     return any(not direct(item).is_dir() or has_data(item) for item in folder.iterdir())
 
 
-def stamp(path):
-    info = direct(path).stat()
-    return info.st_size, info.st_mtime_ns, info.st_ino
-
-
-def publish(source, target, expected):
-    """Publish only verified files, never replace a destination, even after a retry."""
-    if stamp(source) != expected:
-        raise ValueError(f"Source changed during setup: {source}")
-    if direct(target).exists():
-        if target.is_file() and install.sha(source) == install.sha(target):
-            return
-        raise ValueError(f"Different destination preserved: {target}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
-        staged = Path(temporary) / "copy"
-        shutil.copyfile(source, staged)
-        if install.sha(staged) != install.sha(source) or stamp(source) != expected:
-            raise ValueError(f"Copy verification failed: {source}")
-        direct(target)
-        if os.name == "nt":
-            staged.rename(target)
-        else:
-            os.link(staged, target)
-
-
 @dataclass
 class Plan:
     source: Path
@@ -221,6 +189,8 @@ class Plan:
         print("NYX | Chat and supported preferences:", "filtered copy" if self.database else "not found")
         print("NYX | AI-Thinking:", "check local revision first" if self.library else
               ("fetch required revision" if self.runs else "deferred"))
+        if self.files:
+            print("NYX | Copy method: automatic. After confirmation NYX checks whether Robocopy fits this transfer.")
         print("NYX | No old application, login database, runtime executables or virtual environments copied.")
         if self.skipped:
             print("NYX | Skipped incomplete runs or unsupported files:", len(self.skipped))
@@ -418,10 +388,7 @@ def apply(plan, checkpoint, receipt):
                 publish(snapshot, root / profile_transfer.KEY, stamp(snapshot))
                 receipt["profile"] = checksum
     restore_library(plan)
-    for i, (target, (source, info)) in enumerate(plan.files.items(), 1):
-        if i == 1 or i % 100 == 0 or info[0] >= 100 * 1024**2:
-            print(f"NYX | Verifying {i}/{len(plan.files)}: {target.name}", flush=True)
-        publish(source, target, info)
+    transfer(plan.source, root, plan.files)
     if plan.database and profile_transfer.state(plan.source / plan.profile) != plan.database:
         raise ValueError("The original profile changed. Keep both copies and review before starting.")
     for run in plan.runs:

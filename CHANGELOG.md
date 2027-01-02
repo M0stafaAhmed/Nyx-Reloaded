@@ -1,5 +1,16 @@
 # NYX changelog
 
+## 2027-01-02 — Automatic Windows copy settings
+
+### Added
+
+- Local migration selects a transfer method using file sizes, storage, available memory and CPU capacity. The console reports the chosen settings and elapsed time.
+- Large files can use unbuffered Robocopy. Groups of small files on known solid-state storage can use several copy streams.
+
+### Before updating
+
+- Let any current copy finish. A running installer keeps its original copy method. Keep the old data until you have checked the new installation.
+
 ## 2027-01-02 — Guided Windows setup and saved GGUF engine
 
 ### Changed
