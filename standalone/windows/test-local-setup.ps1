@@ -26,6 +26,7 @@ try {
         Get-ChildItem -LiteralPath (Join-Path $checkout $folder) -Filter '*.py' -File |
             Copy-Item -Destination $dest
     }
+    Copy-Item -LiteralPath (Join-Path $checkout 'standalone/transfer.json') -Destination (Join-Path $app 'standalone')
     # Replace only the boot tools in the temporary checkout.
     @'
 function Get-NyxCudaBuild([switch]$Detect) { return 'cu126' }
