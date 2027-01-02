@@ -1,5 +1,16 @@
 # NYX changelog
 
+## 2027-01-02 — Match CUDA Python to the local Torch package
+
+### Added
+
+- The migration preview reads the Python tags on existing Torch packages. COPY can use a verified Python 3.13 build of Torch instead of downloading the same Torch release for Python 3.12.
+- Setup keeps the old installation intact and checks every package against the selected Python and CUDA versions. An existing NYX runtime keeps its interpreter.
+
+### Before updating
+
+- Use Install-NYX.ps1 with -Plan to see the selected CUDA Python. COPY may need a separate managed Python interpreter and any missing packages.
+
 ## 2027-01-02 — Reuse installed PyTorch when cached copies are missing
 
 ### Fixed

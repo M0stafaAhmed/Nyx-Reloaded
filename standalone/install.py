@@ -295,7 +295,7 @@ def configure(args, mode, previous):
     os.environ.setdefault("GOMAXPROCS", "2")
     os.environ.setdefault("GOMEMLIMIT", "2600MiB")
     os.environ.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
-    build.main(installer=True, seed=seed)
+    build.main(installer=True, seed=seed, reuse_minor=receipt.get("reuse_minor"))
     if "profile" in receipt:
         python = build.cuda_python() if os.name == "nt" else build.PYTHON
         subprocess.run([python, "-I", "-B", ROOT / "standalone/profile_transfer.py",

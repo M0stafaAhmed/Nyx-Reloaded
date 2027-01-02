@@ -31,6 +31,12 @@ Omit `-SearchRoot` to scan fixed local drives. Search starts with files such as 
 
 The preview can download the new source, portable Git, uv and Python. It stops before copying data, installing PyTorch, building the app or starting the server. A subsequent run can reuse the checkout it prepared.
 
+### How COPY chooses Python
+
+The Windows setup and maintenance tools use a small Python 3.12 environment. The application has a separate CUDA environment. On a new migration, NYX checks for the required Torch release for the detected CUDA build. It reads the wheel tags and verifies the recorded files. If a compatible Python 3.12 Torch is available, NYX keeps the default. Otherwise a verified standard Windows x64 Python 3.13 Torch selects 3.13. A different Torch version, a CPU wheel, a free-threaded build or an incompatible architecture cannot trigger a switch. An existing destination CUDA environment always keeps its Python version.
+
+Look for `Selected CUDA Python` in the preview. COPY can provision a private Python 3.13 under the new checkout with uv. The preview does not provision that runtime. All packages must match the selected interpreter, including torchvision and torchaudio. If the selected local Torch fails verification when staged, the build stops before attempting a replacement download. When neither Python has a verified local Torch, a new installation uses 3.12 and missing packages can download. Fresh, GitHub, Manual and DATA installs keep the default for a new environment.
+
 For a known CUDA build, the preview reads and hashes the recorded files for torch, torchvision and torchaudio. It checks the selected NYX environment, NYX profile and home caches, the original Studio cache and the standard Windows uv cache. For missing packages it also looks in the selected folder's `decision\.venv` and the original `%USERPROFILE%\.unsloth\studio\unsloth_studio` environment. These extra sources are optional. Setup never launches the old interpreters. Reading large DLLs can take time.
 
 Each verified package shows its source. Rejected candidates include a reason. For each remaining package the preview asks the normal uv resolver for an offline dry run using a temporary target. Offline resolution alone does not count as file verification. A miss means installation may need a download. The preview does not run a CUDA kernel. The build checks the files again before installing them.

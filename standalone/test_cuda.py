@@ -31,6 +31,7 @@ class CudaTests(unittest.TestCase):
             if args[1] == "venv":
                 cuda.PYTHON.parent.mkdir(parents=True)
                 cuda.PYTHON.touch()
+                (cuda.GPU / "pyvenv.cfg").write_text("version_info = 3.12.16\n")
         with patch.object(subprocess, "run", side_effect=run) as calls, patch.object(cuda, "probe") as probe:
             probe.side_effect = subprocess.CalledProcessError(1, "CUDA")
             with self.assertRaises(subprocess.CalledProcessError):

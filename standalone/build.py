@@ -24,9 +24,52 @@ def run(*args, cwd=ROOT, env=None):
     subprocess.run(args, cwd=cwd, check=True, env=env)
 
 
-def main(*, installer=False, seed=None):
+def prepare_cuda_python(uv, reuse_minor):
+    """Select only the application interpreter. Leave the maintenance venv alone."""
+    from standalone import legacy_cache
+
+    gpu = cuda_python().parents[1]
+    existing = legacy_cache.runtime_minor(gpu)
+    if reuse_minor is not None and reuse_minor not in legacy_cache.SUPPORTED_MINORS:
+        raise ValueError("Unsupported CUDA Python selection")
+    if existing is not None:
+        if reuse_minor is not None and existing != reuse_minor:
+            raise ValueError("CUDA Python changed since selection. Preserving this installation.")
+        # The regular CUDA setup checks ownership, readiness and the kernel.
+        print(f"NYX | Keeping existing CUDA Python 3.{existing}.")
+        return
+    if reuse_minor in (None, 12):
+        return  # setup_cuda creates the default environment from the bootstrap.
+
+    managed = ROOT / ".nyx-tools/python"
+    if managed.resolve() != managed or managed.is_symlink() or managed.is_junction():
+        raise ValueError("Use a direct directory for NYX managed Python.")
+    env = os.environ.copy()
+    for key in ("UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_NO_MANAGED_PYTHON",
+                "UV_VENV_CLEAR", "UV_VENV_SEED", "UV_SYSTEM_PYTHON", "VIRTUAL_ENV", "CONDA_PREFIX"):
+        env.pop(key, None)
+    env.update(UV_PYTHON_INSTALL_DIR=str(managed), UV_MANAGED_PYTHON="1", UV_NO_CONFIG="1")
+    version = f"3.{reuse_minor}"
+    print(f"NYX | Preparing private Python {version} for the local Torch build.", flush=True)
+    run(uv, "python", "install", version, "--no-bin", "--no-registry", env=env)
+    if os.path.lexists(gpu) or gpu.resolve() != gpu:
+        raise ValueError("CUDA directory appeared during setup. Preserving it unchanged.")
+    run(uv, "venv", gpu, "--python", version, "--offline", "--no-project", env=env)
+    if legacy_cache.runtime_minor(gpu) != reuse_minor or not cuda_python().is_file():
+        raise ValueError("Unexpected managed CUDA environment. No packages installed.")
+    run(cuda_python(), "-I", "-B", "-c",
+        "import sys,sysconfig; from pathlib import Path; "
+        "ok = (sys.implementation.name == 'cpython' and sys.version_info[:2] == (3,int(sys.argv[1])) "
+        "and sysconfig.get_platform() == 'win-amd64' and not sysconfig.get_config_var('Py_GIL_DISABLED') "
+        "and Path(sys.base_prefix).resolve().is_relative_to(Path(sys.argv[2]).resolve())); "
+        "sys.exit(0 if ok else 'Expected managed Windows x64 CPython')",
+        str(reuse_minor), managed, env=env)
+    (gpu / ".nyx-setup").touch(exist_ok=False)
+
+
+def main(*, installer=False, seed=None, reuse_minor=None):
     if sys.version_info[:2] != (3, 12):
-        raise SystemExit("Use Python 3.12 for this test build.")
+        raise SystemExit("Use the Python 3.12 installer. CUDA Python is selected separately.")
     marker = CANDIDATE / ".nyx-installer"
     resume = installer and marker.is_file() and not marker.is_symlink()
     if (CANDIDATE.exists() and not resume) or CANDIDATE.resolve() != CANDIDATE:
@@ -65,8 +108,12 @@ def main(*, installer=False, seed=None):
         # Keep the bootstrap interpreter lightweight for backup and repair commands.
         env = os.environ.copy()
         env.pop("NYX_LOCAL_PACKAGE_SOURCE", None)
+        env.pop("NYX_REQUIRE_LOCAL_TORCH", None)
         if installer and seed:
             env["NYX_LOCAL_PACKAGE_SOURCE"] = str(seed)
+            prepare_cuda_python(uv, reuse_minor)
+            if reuse_minor is not None:
+                env["NYX_REQUIRE_LOCAL_TORCH"] = "1"
         run(PYTHON, "-I", "-B", ROOT / "standalone/setup_cuda.py", env=env)
         run(cuda_python(), "-B", "-m", "unittest",
             "discover", "-s", "standalone")

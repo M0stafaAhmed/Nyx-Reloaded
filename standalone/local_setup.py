@@ -355,7 +355,7 @@ def apply(plan, checkpoint, receipt):
     return dict(root=str(root), checkpoint=checkpoint, portableLlama=True)
 
 
-def offline_status(spec, variant):
+def offline_status(spec, variant, minor=12):
     """Query the regular uv resolver without installing into either environment."""
     from standalone import setup_cuda
     uv = shutil.which("uv")
@@ -367,6 +367,7 @@ def offline_status(spec, variant):
         with tempfile.TemporaryDirectory(prefix="nyx-uv-plan-") as scratch:
             result = setup_cuda.run_uv([
                 uv, "pip", "install", "--python", sys.executable, "--target", scratch,
+                "--python-version", f"3.{minor}", "--python-platform", "x86_64-pc-windows-msvc",
                 "--dry-run", "--offline", "--no-deps", "--only-binary", ":all:",
                 "--index-url", "https://download.pytorch.org/whl/" + variant, spec,
             ], capture_output=True, timeout=45)
@@ -383,6 +384,30 @@ def offline_status(spec, variant):
     return f"uv offline check inconclusive (exit {result.returncode})"
 
 
+def package_plan(source, variant, *, preview):
+    from standalone import setup_cuda
+    pins = dict(spec.split("==") for spec in setup_cuda.torch_build(variant))
+    existing = legacy_cache.runtime_minor(install.ROOT / ".nyx" / f"venv-{variant}")
+    print(f"NYX | Checking {variant} files and SHA-256 records for COPY. Large files can take time.", flush=True)
+    minor, verified = legacy_cache.select_runtime(setup_cuda.LEGACY, pins, source, variant, existing)
+    reason = ("existing environment" if existing else
+              "verified local Torch" if "torch" in verified else "default, no matching local Torch")
+    print(f"NYX | Selected CUDA Python: 3.{minor} ({reason}). Installer Python stays separate.")
+    if minor == 13 and not existing:
+        print("NYX | COPY may fetch a managed Python 3.13 runtime. The old interpreter will not be used.")
+    for name, version in pins.items():
+        spec = f"{name}=={version}"
+        if name in verified:
+            status = "verified in " + verified[name]
+        elif preview:
+            status = offline_status(spec, variant, minor)
+        else:
+            status = "uv will check offline before any download"
+        print(f"NYX | {spec} | {status}", flush=True)
+    print(f"NYX | {variant} packages verified for COPY: {len(verified)}/{len(pins)}. GPU test pending.")
+    return minor if "torch" in verified else None
+
+
 def prepare(root, source, receipt, *, preview=False):
     marker = direct(root / MARKER)
     check_target(root, resuming=marker.exists())
@@ -390,23 +415,12 @@ def prepare(root, source, receipt, *, preview=False):
     plan = inspect(source, root, Path(prior["profile"]) if prior else None)
     plan.describe()
     variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
-    if variant in {"cu126", "cu128"}:
-        if preview:
-            from standalone import setup_cuda
-            pins = dict(spec.split("==") for spec in setup_cuda.torch_build(variant))
-            print(f"NYX | Checking {variant} files and SHA-256 records for COPY. Large files can take time.", flush=True)
-            verified = legacy_cache.collect(setup_cuda.LEGACY, None, pins, source, variant)
-            for name, version in pins.items():
-                spec = f"{name}=={version}"
-                status = "verified in " + verified[name] if name in verified else offline_status(spec, variant)
-                print(f"NYX | {spec} | {status}", flush=True)
-            print(f"NYX | {variant} packages verified for COPY: {len(verified)}/{len(pins)}. GPU test pending.")
-        else:
-            print(f"NYX | {variant} packages will be checked during setup. Use -Plan for read-only verification.")
-    else:
-        print("NYX | Unknown GPU compatibility. Local package check deferred.")
     print("NYX | Missing dependencies and the required AI-Thinking revision may need internet.")
     if preview:
+        if variant in {"cu126", "cu128"}:
+            package_plan(source, variant, preview=True)
+        else:
+            print("NYX | Unknown GPU compatibility. Local package check deferred.")
         return None, None
     checkpoint = None
     if plan.runs:
@@ -419,9 +433,11 @@ def prepare(root, source, receipt, *, preview=False):
     else:
         print("NYX | No complete checkpoint. Guided chat will be off.")
     print("NYX | Stop the old server and training. Use only your own trusted installation.")
-    print("NYX | COPY can reuse verified packages from NYX and the original Studio environment.")
+    print("NYX | COPY matches CUDA Python to verified Torch from NYX, Studio or local caches.")
     print("NYX | DATA skips installed environments and the selected folder's package caches.")
     answer = input("Type COPY or DATA to proceed, or press Enter to cancel: ").strip().upper()
     if answer not in ("COPY", "DATA"):
         raise ValueError("Cancelled before copying.")
+    if answer == "COPY":
+        receipt["reuse_minor"] = package_plan(source, variant, preview=False)
     return apply(plan, checkpoint, receipt), source if answer == "COPY" else None

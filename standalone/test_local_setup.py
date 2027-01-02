@@ -322,13 +322,32 @@ class LocalSetup(unittest.TestCase):
             install.main()
             return build
 
+    def test_migrate_selects_313_only_at_copy_and_preserves_default_for_data(self):
+        for spec in setup_cuda.TORCH:
+            name, version = spec.split("==")
+            fake_wheel(setup_cuda.LEGACY / name, name, version, "cp313-cp313-win_amd64")
+        source_before = snapshot(self.old)
+        preview = self.run_setup("--plan", "--source-root", str(self.old))
+        preview.assert_not_called()
+        self.assertFalse((self.checkout / ".nyx" / ("venv-" + setup_cuda.VARIANT)).exists())
+        self.assertIn("Selected CUDA Python: 3.13", str(self.log.call_args_list))
+        build = self.run_setup("--source-root", str(self.old), answers=["COPY"])
+        build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=13)
+        self.assertEqual(snapshot(self.old), source_before)
+        with patch.object(local, "package_plan", side_effect=AssertionError("DATA inspected installed packages")), \
+             patch("builtins.input", return_value="DATA"):
+            receipt = {}
+            _, seed = local.prepare(self.disk / "data only", self.old, receipt)
+        self.assertIsNone(seed)
+        self.assertNotIn("reuse_minor", receipt)
+
     def test_modes_preview_first_build_and_protected_rerun(self):
         with patch.object(local, "offline_status", return_value="offline"):
             build = self.run_setup("--plan", "--search-root", str(self.disk), answers=["1"])
         build.assert_not_called()
         self.assertFalse((self.new / local.MODEL).exists())
         build = self.run_setup("--mode", "migrate", "--source-root", str(self.old), answers=["COPY"])
-        build.assert_called_once_with(installer=True, seed=self.old)
+        build.assert_called_once_with(installer=True, seed=self.old, reuse_minor=None)
         self.assertFalse((self.new / local.MARKER).exists())
         self.assertTrue((self.new / local.MODEL).is_file())
         with self.assertRaisesRegex(ValueError, "preserved"):
@@ -337,7 +356,7 @@ class LocalSetup(unittest.TestCase):
     def test_fresh_skips_personal_import_and_preserves_live_data(self):
         with patch.object(discovery, "search", side_effect=AssertionError("scan")), \
              patch.object(local.github_restore, "restore", side_effect=AssertionError("network")):
-            self.run_setup(answers=["2"]).assert_called_once_with(installer=True, seed=None)
+            self.run_setup(answers=["2"]).assert_called_once_with(installer=True, seed=None, reuse_minor=None)
         self.assertFalse((self.new / local.MODEL).exists())
         protected = write(self.disk / "live/data/nyx/studio.db", b"existing")
         with self.assertRaisesRegex(ValueError, "preserved"):

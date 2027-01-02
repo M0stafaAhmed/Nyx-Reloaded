@@ -16,6 +16,7 @@ class InvalidWheel(ValueError):
     pass
 
 
+SUPPORTED_MINORS = (12, 13)  # standard CPython, Windows x64
 TORCH_PACKAGES = {"torch", "torchvision", "torchaudio"}
 
 
@@ -55,11 +56,30 @@ def source_file(root, name):
     return path
 
 
-def compatible_tag(tag):
-    # The supported candidate is CPython 3.12 on Windows x64.
-    return bool(re.fullmatch(
-        r"(?:py3(?:12)?-none-(?:any|win_amd64)|cp312-(?:cp312|none)-win_amd64|"
-        r"cp3(?:[2-9]|1[0-2])-abi3-win_amd64)", tag))
+def compatible_tag(tag, minor=12):
+    if minor not in SUPPORTED_MINORS:
+        return False
+    if tag in {f"cp3{minor}-cp3{minor}-win_amd64", f"cp3{minor}-none-win_amd64"}:
+        return True
+    if tag in {f"{prefix}-none-{platform}" for prefix in ("py3", f"py3{minor}")
+               for platform in ("any", "win_amd64")}:
+        return True
+    stable = re.fullmatch(r"cp3([2-9]|1[0-9])-abi3-win_amd64", tag)
+    return bool(stable and int(stable[1]) <= minor)
+
+
+def runtime_minor(env):
+    """An existing CUDA venv is authoritative, including after an interrupted build."""
+    config = env / "pyvenv.cfg"
+    if not env.exists() and not env.is_symlink():
+        return None
+    if (env.resolve() != env or redirected(env) or not config.is_file()
+            or redirected(config) or config.resolve() != config):
+        raise ValueError("Unrecognized CUDA environment. Preserving it unchanged.")
+    match = re.search(r"(?m)^version(?:_info)?\s*=\s*3\.(\d+)\.", config.read_text(encoding="utf-8"))
+    if not match or int(match[1]) not in SUPPORTED_MINORS:
+        raise ValueError("Unsupported CUDA Python. Existing installation preserved.")
+    return int(match[1])
 
 
 def checkouts(source, marker=".nyx"):
@@ -131,7 +151,7 @@ def installed_record(info, raw, key):
     return result.getvalue().encode("utf8")
 
 
-def pack(info, destination, pins, *, installed=False):
+def pack(info, destination, pins, *, installed=False, minor=12):
     """Validate the complete wheel. A preview uses the same checks without a ZIP writer."""
     name, version = info.name.removesuffix(".dist-info").split("-", 1)
     if not re.fullmatch(r"[\w.]+", name, re.ASCII) or not re.fullmatch(r"[\w.+!]+", version, re.ASCII):
@@ -145,9 +165,10 @@ def pack(info, destination, pins, *, installed=False):
     if re.sub(r"[-_.]+", "-", meta.get("Name", "")).lower() != key or meta.get("Version") != version:
         raise InvalidWheel("identity mismatch")
     tags = BytesParser().parsebytes(wheel).get_all("Tag", [])
-    tag = next((t for t in tags if compatible_tag(t)), None)
+    tag = next((t for t in tags if compatible_tag(t, minor)), None)
     if not tag and key in TORCH_PACKAGES:
-        raise InvalidWheel("incompatible wheel tag for Windows x64 and Python 3.12")
+        observed = ", ".join(t for t in tags if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", t)) or "missing tag"
+        raise InvalidWheel(f"{observed[:180]} does not match Windows x64 Python 3.{minor}")
     if not tag:
         return None
     writer_context = nullcontext()
@@ -199,7 +220,7 @@ def pack(info, destination, pins, *, installed=False):
     return key
 
 
-def stage_archive(source, destination, pins, label):
+def stage_archive(source, destination, pins, label, minor):
     hits = set()
     if not pins or not source.is_dir():
         return hits
@@ -214,7 +235,7 @@ def stage_archive(source, destination, pins, label):
             if info.name.partition("-")[0].lower() in hits:
                 continue
             try:
-                key = pack(info, destination, pins)
+                key = pack(info, destination, pins, minor=minor)
             except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error) as exc:
                 rejection(label, info, exc)
                 continue
@@ -231,13 +252,13 @@ def windows_uv_archive():
         return Path(local) / "uv/cache/archive-v0"
 
 
-def collect_installed(infos, label, destination, pins, hits):
+def collect_installed(infos, label, destination, pins, hits, minor):
     for info in infos:
         name = info.name.partition("-")[0].lower()
         if name in hits or name not in pins:
             continue
         try:
-            key = pack(info, destination, pins, installed=True)
+            key = pack(info, destination, pins, installed=True, minor=minor)
         except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error) as exc:
             rejection(label, info, exc)
             continue
@@ -246,7 +267,7 @@ def collect_installed(infos, label, destination, pins, hits):
             hits[key] = label
 
 
-def collect(source, destination, pins, seed, variant):
+def collect(source, destination, pins, seed, variant, *, minor=12):
     """Resolve each package once, in the same order for preview and installation."""
     hits = {}
     archives = []
@@ -254,7 +275,7 @@ def collect(source, destination, pins, seed, variant):
         root = Path(seed)
         if not root.is_absolute() or root.resolve() != root or redirected(root):
             raise SystemExit("Invalid NYX package source")
-        collect_installed(installed_torch(root, variant), "previous NYX environment", destination, pins, hits)
+        collect_installed(installed_torch(root, variant), "previous NYX environment", destination, pins, hits, minor)
         for name in ("data/nyx", "data/studio"):
             archives.append((root / name / "cache/uv/archive-v0", f"{name} uv cache"))
         for checkout in checkouts(root):
@@ -262,14 +283,14 @@ def collect(source, destination, pins, seed, variant):
     archives.append((source, "Studio uv cache"))
     for folder, label in archives:
         remaining = {k: v for k, v in pins.items() if k not in hits}
-        for key in stage_archive(folder, destination, remaining, label):
+        for key in stage_archive(folder, destination, remaining, label, minor):
             hits[key] = label
     if seed:
         # The normal uv resolver still handles all other packages and cache formats.
         folder = windows_uv_archive()
         missing = {k: pins[k] for k in TORCH_PACKAGES if k in pins and k not in hits}
         if folder and missing:
-            for key in stage_archive(folder, destination, missing, "Windows uv cache"):
+            for key in stage_archive(folder, destination, missing, "Windows uv cache", minor):
                 hits[key] = "Windows uv cache"
         # Early native_r4 builds launched the original Studio interpreter directly.
         # Inspect only its recorded package files. Never launch it or use its PATH.
@@ -281,10 +302,38 @@ def collect(source, destination, pins, seed, variant):
                 break
             site = env / "Lib/site-packages"
             infos = torch_in_site(site, variant, report=label if destination is None else None)
-            collect_installed(infos, label, destination, pins, hits)
+            collect_installed(infos, label, destination, pins, hits, minor)
     return hits
 
 
+def select_runtime(source, pins, seed, variant, existing=None):
+    """Prefer a verified Torch payload. Never mix two CPython ABIs in one plan."""
+    if existing is not None and existing not in SUPPORTED_MINORS:
+        raise ValueError("Unsupported CUDA Python")
+    choices = (existing,) if existing else SUPPORTED_MINORS
+    for minor in choices:
+        print(f"NYX | Looking for {variant} Torch for Python 3.{minor}", flush=True)
+        hits = collect(source, None, {"torch": pins["torch"]}, seed, variant, minor=minor)
+        if "torch" in hits:
+            break
+    else:
+        minor = choices[0]
+    others = {key: pin for key, pin in pins.items() if key != "torch"}
+    hits.update(collect(source, None, others, seed, variant, minor=minor))
+    return minor, hits
+
+
 def stage(source, destination, pins):
-    return set(collect(source, destination, pins, os.environ.get("NYX_LOCAL_PACKAGE_SOURCE"),
-                       os.environ.get("NYX_CUDA_BUILD", "cu126")))
+    variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
+    if variant not in ("cu126", "cu128"):
+        raise ValueError("Unsupported CUDA variant")
+    # setup_cuda stages under .nyx/cached-*. Read the destination interpreter,
+    # never the Python running the installer or the previous installation.
+    target = destination.parent / f"venv-{variant}"
+    minor = runtime_minor(target) or 12
+    hits = set(collect(source, destination, pins, os.environ.get("NYX_LOCAL_PACKAGE_SOURCE"),
+                       variant, minor=minor))
+    if (os.environ.get("NYX_REQUIRE_LOCAL_TORCH") == "1"
+            and "torch" in pins and "torch" not in hits):
+        raise SystemExit("NYX | Local Torch no longer verified. Stopped before downloading Torch. Run -Plan again.")
+    return hits

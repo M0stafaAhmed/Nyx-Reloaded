@@ -10,7 +10,10 @@ on:
       - 'standalone/discovery.py'
       - 'standalone/local_setup.py'
       - 'standalone/install.py'
+      - 'standalone/build.py'
       - 'standalone/legacy_cache.py'
+      - 'standalone/test_cuda.py'
+      - 'standalone/test_runtime_python.py'
       - 'standalone/test_local_setup.py'
       - 'standalone/test_legacy_cache.py'
 permissions:
@@ -38,4 +41,6 @@ jobs:
         shell: powershell
         run: .\standalone\windows\test-local-setup.ps1
       - name: Test file discovery, safe copying, profiles and package reuse
-        run: python -B -m unittest -v standalone.test_local_setup standalone.test_legacy_cache standalone.test_profile_transfer
+        run: python -B -m unittest -v standalone.test_local_setup standalone.test_legacy_cache standalone.test_profile_transfer standalone.test_runtime_python standalone.test_cuda
+      - name: Test a managed 3.13 CUDA environment from a 3.12 installer
+        run: python -B -m standalone.windows.check_runtime_python
