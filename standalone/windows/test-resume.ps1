@@ -95,7 +95,10 @@ $probe.Dispose()
     & $entry -DataRoot $root
     if (!(Test-Path -LiteralPath (Join-Path $build '.rebuild-required'))) { throw 'Reused a stale interface.' }
     Invoke-FixtureGit -C $target commit --allow-empty -qm divergent
+    $divergent = Invoke-FixtureGit -C $target rev-parse HEAD
     Assert-Stopped 'history differs'
+    # Verify the protected commit after the expected nonzero merge-base check.
+    if ((Invoke-FixtureGit -C $target rev-parse HEAD) -ne $divergent) { throw 'Changed divergent history.' }
     Write-Host 'PASS interrupted setup, fast-forward, lock handoff, repeat, build refresh and protected states.'
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

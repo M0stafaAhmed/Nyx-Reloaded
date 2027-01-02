@@ -6,6 +6,7 @@
 
 - Rerunning the normal PowerShell installer now updates an unfinished Git checkout to the latest `main` before resuming, including after CUDA setup. This brings in the fix for the installation test that tried to acquire the running installer's lock.
 - Setup remembers confirmed choices, verifies existing copies and reuses compatible build output. A completed installation still starts with its saved settings.
+- Resuming a migration discovers additional GGUF files without changing the original selection. A problem with an optional new model no longer blocks the remaining setup.
 
 ## 2027-01-02 — Stream and verify local copies
 

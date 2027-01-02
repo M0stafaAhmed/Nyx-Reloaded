@@ -159,6 +159,8 @@ class Plan:
     database: dict = field(default_factory=dict)
     library: bool = False
     preferred: str = ""
+    other_models: list = field(default_factory=list)
+    include_all: bool = False
 
     def add(self, path, destination):
         target = direct(self.root / destination)
@@ -213,29 +215,48 @@ def tokenizer_file(path):
     return path.name.casefold() in TOKEN_MAPS and github_sync.safe_data_name(path.parent.as_posix())
 
 
-def model_selection(source, saved=None):
+def model_selection(source, saved=None, *, plan=None):
     files = install.gguf_files(source / MODELS)
+    include_all = False
     if saved is not None:
         selected = [p for p in files if p.name in saved]
         if [p.name for p in selected] != saved:
             raise ValueError("Previously selected GGUF files changed. Keep the original installation.")
-        return selected
-    if len(files) <= 1:
-        return files
-    print("NYX | Several .gguf files found. Select the files to copy, or add one later.")
+    elif len(files) <= 1:
+        selected = files
+    else:
+        print("NYX | Several .gguf files found. A also includes new models found on resume.")
+        selected, include_all = choose_models(files)
+    if plan is not None:
+        plan.other_models = [p for p in files if p not in selected]
+        plan.include_all = include_all
+    return selected
+
+
+def choose_models(files, *, additions=None):
     print("NYX | Include all parts of a split model. You choose what to load in NYX.")
     for i, path in enumerate(files, 1):
-        print(f"  [{i}] {path.name} ({path.stat().st_size/GIB:.2f} GiB)")
+        size = additions[path][0] if additions is not None else path.stat().st_size
+        print(f"  [{i}] {path.name} ({size/GIB:.2f} GiB)")
+    prompt = ("Add file numbers, A for all listed or Enter to keep your current selection: "
+              if additions is not None else "File numbers (e.g. 1,3), A for all, S to skip, Q to cancel: ")
     while True:
-        answer = input("File numbers (e.g. 1,3), A for all, S to skip, Q to cancel: ").strip().lower()
+        try:
+            answer = input(prompt).strip().lower()
+        except EOFError:
+            if additions is None:
+                raise
+            return [], False
+        if additions is not None and not answer:
+            return [], False
         if answer == "q":
             raise ValueError("Cancelled before copying.")
         if answer in ("a", "s"):
-            return files if answer == "a" else []
+            return (files, True) if answer == "a" else ([], False)
         parts = answer.replace(",", " ").split()
         if parts and all(p.isdecimal() and len(p) <= 9 and 1 <= int(p) <= len(files) for p in parts):
             indices = {int(p) for p in parts}
-            return [p for i, p in enumerate(files, 1) if i in indices]
+            return [p for i, p in enumerate(files, 1) if i in indices], False
         print("Choose listed numbers, A, S or Q.")
 
 
@@ -253,7 +274,7 @@ def inspect(source, root, profile=None, saved_models=None, *, verify_models=True
     if profile not in (available or [PROFILE]):
         raise ValueError("The selected source profile is no longer available.")
     plan = Plan(source, root, profile)
-    for model in model_selection(source, saved_models):
+    for model in model_selection(source, saved_models, plan=plan):
         install.verify_gguf(model)
         staged = direct(root / MODELS / model.name)
         if staged.exists() and (staged.stat().st_size != model.stat().st_size
@@ -364,6 +385,60 @@ def restore_library(plan):
         github_restore.ensure_library(plan.root, public=True)
 
 
+def additional_models(plan, policy):
+    """Keep later arrivals separate from the original, verified source snapshot."""
+    if not isinstance(policy, dict) or type(policy.get("all", False)) is not bool:
+        raise ValueError("Invalid model selection. Existing copy preserved.")
+    for key in ("skipped", "added"):
+        values = policy.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(name, str) for name in values):
+            raise ValueError("Invalid model selection. Existing copy preserved.")
+    skipped = {name.casefold() for name in policy.get("skipped", [])}
+    added = set(policy.get("added", []))
+    pending = {}
+    review = []
+    for model in plan.other_models:
+        if model.name.casefold() in skipped:
+            continue
+        try:
+            target = direct(plan.root / MODELS / model.name)
+            if target.exists() and model.name not in added:
+                print(f"NYX | Keeping the existing destination model: {target.name}")
+                continue
+            install.verify_gguf(model)
+            pending[model] = stamp(model)
+        except (ValueError, OSError) as exc:
+            print(f"NYX | Skipped optional model {model.name}: {exc}")
+            continue
+        if model.name not in added:
+            review.append(model)
+    if review:
+        if policy.get("all"):
+            selected = review
+            print("NYX | Including new GGUF files from your All selection.")
+        else:
+            # A legacy marker lists selected files only. Never infer that its
+            # remaining files were approved, even when it lists just one model.
+            print("NYX | More GGUF files found outside your saved selection.")
+            selected, _ = choose_models(review, additions=pending)
+        added.update(p.name for p in selected)
+        policy["added"] = sorted(added)
+        policy.setdefault("skipped", []).extend(p.name for p in review if p not in selected)
+    return {p: info for p, info in pending.items() if p.name in added}
+
+
+def copy_additions(plan, additions, previous_large):
+    for model, info in additions.items():
+        try:
+            target = direct(plan.root / MODELS / model.name)
+            if not target.exists() and info[0] > shutil.disk_usage(plan.root).free:
+                raise ValueError("Not enough free space.")
+            previous_large = transfer(plan.source, plan.root, {target: (model, info)},
+                                      previous_large=previous_large)
+        except (ValueError, OSError) as exc:
+            print(f"NYX | Optional model {model.name} was not copied. Existing files preserved. {exc}")
+
+
 def apply(plan, checkpoint, receipt, *, options=None):
     root = plan.root
     marker = direct(root / MARKER)
@@ -371,17 +446,29 @@ def apply(plan, checkpoint, receipt, *, options=None):
     record = dict(source=str(plan.source), profile=str(plan.profile), snapshot=fingerprint(plan),
                   checkpoint=checkpoint, models=[p.name for p in plan.files if p.parent == root / MODELS])
     root.mkdir(parents=True, exist_ok=True)
+    additions = {}
     if marker.exists():
-        previous = json.loads(marker.read_bytes())
+        original = marker.read_bytes()
+        previous = json.loads(original)
+        policy = previous.pop("modelPolicy", {})
         if previous.pop("options", options) != options:
             raise ValueError("Copy options changed during setup. Rerun the same command.")
         # Early markers included the model files in the snapshot only.
         previous.setdefault("models", record["models"])
         if previous != record:
             raise ValueError("Different source, selection or changed snapshot. Keep this copy and use an empty destination.")
+        additions = additional_models(plan, policy)
+        updated = dict(record, modelPolicy=policy)
+        if options:
+            updated["options"] = options
+        if updated != json.loads(original):
+            if direct(marker).read_bytes() != original:
+                raise ValueError("Copy choices changed. Rerun the same command.")
+            install.save_json(marker, updated)
     else:
         if options:
             record["options"] = options
+            record["modelPolicy"] = dict(all=plan.include_all, skipped=[p.name for p in plan.other_models])
         with tempfile.TemporaryDirectory(dir=root) as work:
             tmp = Path(work) / "selection.json"
             tmp.write_text(json.dumps(record), encoding="utf8")
@@ -397,7 +484,8 @@ def apply(plan, checkpoint, receipt, *, options=None):
                 publish(snapshot, root / profile_transfer.KEY, stamp(snapshot))
                 receipt["profile"] = checksum
     restore_library(plan)
-    transfer(plan.source, root, plan.files)
+    previous_large = transfer(plan.source, root, plan.files)
+    copy_additions(plan, additions, previous_large)
     if plan.database and profile_transfer.state(plan.source / plan.profile) != plan.database:
         raise ValueError("The original profile changed. Keep both copies and review before starting.")
     for run in plan.runs:
@@ -491,6 +579,8 @@ def prepare(root, source, receipt, *, preview=False, guided=False, options=None)
             verified_minor = None
             print("NYX | Unknown GPU compatibility. Local package check deferred.")
     if preview:
+        if prior and plan.other_models:
+            print("NYX | GGUF files outside the original selection are reviewed separately on resume.")
         return None, None
     checkpoint = None
     if plan.runs:

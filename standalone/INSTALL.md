@@ -65,6 +65,12 @@ If both `data/nyx` and `data/studio` are present, choose one. The installer neve
 
 The local copy records its source, profile, checkpoint, selected GGUF names, `COPY` or `DATA` choice, port and engine. Older records can omit settings. If CUDA is already prepared, setup reuses the environment and reruns the GPU check and installation tests. An older copy interrupted before CUDA was ready may need confirmation of package reuse. NYX checks the recorded source and verifies existing files before reusing them. Changed inputs or conflicting files stop the copy. Keep both folders and use a clean destination if they disagree. After startup, verify the selected model, assisted chat, history, datasets and training runs before retiring the old folder. An application rollback does not undo a data migration.
 
+### Adding a model during setup
+
+You can put a new GGUF directly in the destination `models` folder at any time. NYX keeps it there. For a local migration, the installer also checks the old `models` folder again when you resume. An explicit `A` selection in the current installer includes new files automatically. Otherwise you can add any new files by number or press Enter to keep the original selection. Previously skipped names stay skipped. Older installers only recorded the names selected, so they can offer unselected files for review once.
+
+NYX checks new arrivals separately. A name conflict, bad header or copy failure on an additional file produces a message and setup continues. Keep the old copy until you confirm the new model loads. A missing or changed file from the original confirmed selection still stops migration to protect its integrity.
+
 ### Verified local copies
 
 Both COPY and DATA use the installer's existing Python runtime. Each approved file is streamed to a temporary file in its destination directory. NYX hashes the same chunks it writes, flushes the file, then reads the staged copy independently for SHA-256 verification. Only a matching file is published. Existing outputs are checked before reuse. Conflicts, changed sources, and failed copies stop setup without replacing existing files. As before, preview can validate headers and compare existing files.

@@ -422,6 +422,80 @@ class LocalSetup(unittest.TestCase):
         self.assertEqual((cfg["port"], cfg["llamaBackend"]), (9080, "Vulkan"))
         build.assert_called_once_with(installer=True, seed=None, reuse_minor=None)
 
+    def test_all_rescans_and_copies_only_new_models_even_if_they_sort_first(self):
+        write(self.old / "models/Second.gguf", b"GGUF-two")
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("1", "a", "DATA", interrupt=True)
+        before = snapshot(self.new / "models")
+        first = write(self.old / "models/00 new [1].GGUF", b"GGUF-later")
+        last = write(self.old / "models/zzz.gguf", b"GGUF-last")
+        with patch.object(transfer, "stream_copy", wraps=transfer.stream_copy) as copied, \
+             self.assertRaises(InterruptedError):
+            self.wizard(interrupt=True)
+        self.assertEqual([c.args[0] for c in copied.call_args_list], [first, last])
+        for name, state in before.items():
+            self.assertEqual(snapshot(self.new / "models")[name], state)
+        with patch.object(transfer, "stream_copy", side_effect=AssertionError("duplicate")):
+            self.wizard()
+        self.assertFalse((self.new / local.MARKER).exists())
+        self.assertEqual(snapshot(self.old / "models").keys(), snapshot(self.new / "models").keys())
+
+    def test_resume_offers_only_unseen_models_and_remembers_skips(self):
+        skipped = write(self.old / "models/Skip Me.gguf", b"GGUF-skip")
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("1", "1", "DATA", interrupt=True)
+        extra = write(self.old / "models/Z New.gguf", b"GGUF-extra")
+        declined = write(self.old / "models/Another.gguf", b"GGUF-declined")
+        with self.assertRaises(InterruptedError):
+            self.wizard("2", interrupt=True)
+        self.wizard()
+        self.assertEqual((self.new / "models" / extra.name).read_bytes(), extra.read_bytes())
+        for file in (skipped, declined):
+            self.assertFalse((self.new / "models" / file.name).exists())
+
+    def test_legacy_selection_offers_additions_without_assuming_consent(self):
+        local.apply(local.inspect(self.old, self.new), None, {})
+        extra = write(self.old / "models/New.gguf", b"GGUF-extra")
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("DATA", "", interrupt=True)
+        self.wizard()
+        self.assertFalse((self.new / "models" / extra.name).exists())
+        self.assertEqual((self.new / SAMPLE_MODEL).read_bytes(), self.prometheus.read_bytes())
+
+    def test_bad_or_busy_additions_never_overwrite_models_or_block_the_build(self):
+        write(self.old / "models/Other.gguf", b"GGUF-two")
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("1", "a", "DATA", interrupt=True)
+        existing = write(self.new / "models/Added here.gguf", b"GGUF-already here")
+        write(self.old / "models/Added here.gguf", b"GGUF-another file")
+        write(self.old / "models/Downloading.gguf", b"")
+        busy = write(self.old / "models/Busy.gguf", b"GGUF-changes")
+        valid = write(self.old / "models/Valid.gguf", b"GGUF-good")
+        copy = transfer.stream_copy
+        def fail_one(source, target):
+            if source == busy:
+                raise OSError("locked file")
+            return copy(source, target)
+        with patch.object(transfer, "stream_copy", side_effect=fail_one):
+            cfg, build = self.wizard()
+        build.assert_called_once()
+        self.assertEqual(cfg["root"], str(self.new))
+        self.assertEqual(existing.read_bytes(), b"GGUF-already here")
+        self.assertFalse((existing.parent / "Downloading.gguf").exists())
+        self.assertFalse((existing.parent / busy.name).exists())
+        self.assertEqual((existing.parent / valid.name).read_bytes(), valid.read_bytes())
+
+    def test_new_arrival_cannot_replace_a_changed_original_snapshot(self):
+        with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
+            self.wizard("1", "DATA", interrupt=True)
+        marker = (self.new / local.MARKER).read_bytes()
+        write(self.old / "models/Added.gguf", b"GGUF-new")
+        write(self.prometheus, b"GGUF-changed")
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            self.wizard()
+        self.assertEqual((self.new / local.MARKER).read_bytes(), marker)
+        self.assertFalse((self.new / "models/Added.gguf").exists())
+
     def test_resume_rejects_same_size_corruption_before_build(self):
         with patch.object(local, "package_plan", return_value=None), self.assertRaises(InterruptedError):
             self.wizard("1", "DATA", interrupt=True)

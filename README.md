@@ -23,7 +23,7 @@ Setup prepares a private copy of the tools and downloads the source from `main`.
 | **3 · GitHub** | Restore the published backup including its chats and settings. You will be asked to confirm. GGUF files are separate. |
 | **4 · Advanced** | Choose a transfer folder or individual files. |
 
-If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all or `S` to skip. Copying leaves the old files in place. A separate preview command is optional. Both COPY and DATA choose the [Windows file copy settings](standalone/INSTALL.md#verified-local-copies) automatically and verify the copied files.
+If there are several installations, profiles or models, choose from the lists. For several GGUF files you can enter numbers, `A` for all (including new files found on resume) or `S` to skip. Copying leaves the old files in place. A separate preview command is optional. Both COPY and DATA choose the [Windows file copy settings](standalone/INSTALL.md#verified-local-copies) automatically and verify the copied files.
 
 **Interrupted setup?** Close the old server and rerun the same PowerShell block above. The installer checks for the latest `main`, updates an unfinished checkout and resumes the confirmed selection. Keep the original folder available. Verifying large files can take time even when no files need copying. If you chose a custom destination, use the same `-DataRoot` again.
 
