@@ -19,7 +19,8 @@ def fake_wheel(folder, name, version, tag="cp312-cp312-win_amd64"):
     info.mkdir(parents=True)
     (info / "WHEEL").write_text(f"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: {tag}\n", encoding="ascii")
     (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="ascii")
-    (folder / f"{name}.py").write_bytes(b"# sample\n")
+    (folder / name).mkdir()
+    (folder / name / "__init__.py").write_bytes(b"# sample\n")
     rows = []
     for path in folder.rglob("*"):
         if path.is_file():
@@ -57,6 +58,8 @@ class LegacyCache(unittest.TestCase):
         self.enterContext(patch("sys.stderr"))
         base = Path(tmp.name).resolve()
         self.old = base / "original/cache/uv/archive-v0"
+        self.user_cache = base / "windows/uv/cache/archive-v0"
+        self.enterContext(patch.object(legacy_cache, "windows_uv_archive", return_value=self.user_cache))
         self.base = base / "candidate"
         self.base.mkdir()
         self.gpu = self.base / "venv-cu126"
@@ -109,6 +112,42 @@ class LegacyCache(unittest.TestCase):
         self.assertTrue(all("--offline" in a for a in self.calls if "install" in a))
         self.assertFalse(any("--index-url" in a for a in self.calls))
         self.assertEqual(before, {p: p.read_bytes() for p in source.rglob("*") if p.is_file()})
+
+    def test_preview_and_build_agree_across_caches_after_corruption(self):
+        source = self.base.parent / "NYX-legacy"
+        checkout = source / "source/old/.nyx"
+        pins = dict(s.split("==") for s in cuda.TORCH)
+        site = checkout / f"venv-{cuda.VARIANT}/Lib/site-packages"
+        installed_copy(site, cuda.TORCH[0])
+        (site / "torch/__init__.py").write_bytes(b"damaged")
+        fake_wheel(source / "data/studio/cache/uv/archive-v0/a", "torch", pins["torch"])
+        fake_wheel(checkout / "home/.unsloth/studio/cache/uv/archive-v0/b", "torchvision", pins["torchvision"])
+        self.local(cuda.TORCH[2])
+        (self.old / "torchaudio/torchaudio/__init__.py").write_bytes(b"bad")
+        fake_wheel(self.user_cache / "c", "torchaudio", pins["torchaudio"])
+        before = self.snapshot()
+        preview = legacy_cache.collect(self.old, None, pins, source, cuda.VARIANT)
+        self.assertEqual(preview, {"torch": "data/studio uv cache", "torchvision": "NYX home uv cache",
+                                   "torchaudio": "Windows uv cache"})
+        self.assertFalse(list(self.base.iterdir()))
+        with patch.dict(os.environ, NYX_LOCAL_PACKAGE_SOURCE=str(source), NYX_CUDA_BUILD=cuda.VARIANT):
+            self.assertEqual(legacy_cache.stage(self.old, self.base, pins), set(preview))
+        self.assertEqual(len(list(self.base.glob("*.whl"))), 3)
+        self.assertEqual(before, self.snapshot())
+
+    def test_preview_never_counts_wrong_build_incomplete_or_corrupt_cache(self):
+        source = self.base.parent / "NYX-legacy"
+        source.mkdir()
+        pins = dict(s.split("==") for s in cuda.TORCH)
+        fake_wheel(self.old / "one", "torch", "2.11.0+cpu")
+        self.local(cuda.TORCH[1])
+        (self.old / "torchvision/torchvision/__init__.py").write_bytes(b"# broken\n")
+        info = self.local(cuda.TORCH[2])
+        (info / "RECORD").unlink()
+        before = self.snapshot()
+        self.assertEqual(legacy_cache.collect(self.old, None, pins, source, cuda.VARIANT), {})
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse(list(self.base.iterdir()))
 
     def test_legacy_single_environment_requires_exact_cuda_variant(self):
         source = self.base.parent / "renamed"
@@ -173,7 +212,7 @@ class LegacyCache(unittest.TestCase):
 
     def test_invalid_records_and_incompatible_wheels_are_not_used(self):
         self.local(cuda.TORCH[0])
-        (self.old / "torch/torch.py").write_bytes(b"# broken\n")
+        (self.old / "torch/torch/__init__.py").write_bytes(b"# broken\n")
         info = self.local(cuda.TORCH[1])
         with (info / "RECORD").open("a") as f:
             f.write("../outside,sha256=abc,42\n")

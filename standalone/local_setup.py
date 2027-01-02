@@ -170,6 +170,7 @@ class Plan:
         print(f"NYX | Free: {free/GIB:.2f} GiB. Allow additional space for the build and CUDA.")
         print("NYX | Prometheus:", "copy" if self.root / MODEL in self.files else "not found, add later")
         print("NYX | Decision base:", "copy" if self.root / "decision/models/model.safetensors" in self.files else "not found")
+        print("NYX | Tokenizer maps to copy:", sum(p.name.casefold() in TOKEN_MAPS for p in self.files))
         print("NYX | Merged checkpoints:", len(self.runs), "| Datasets and uploads:",
               sum("datasets" in p.relative_to(self.root).parts for p in self.files))
         print("NYX | Chat and supported preferences:", "filtered copy" if self.database else "not found")
@@ -182,6 +183,14 @@ class Plan:
                 print("  ", path.relative_to(self.source))
         if free < needed + 3 * snapshot_size:
             raise ValueError("Not enough free space for the local data and profile staging.")
+
+
+TOKEN_MAPS = {"special_tokens_map.json", "added_tokens.json"}
+
+
+def tokenizer_file(path):
+    """Only called for local model files. Never relax dataset or GitHub filters."""
+    return path.name.casefold() in TOKEN_MAPS and github_sync.safe_data_name(path.parent.as_posix())
 
 
 def inspect(source, root, profile=None):
@@ -216,7 +225,10 @@ def inspect(source, root, profile=None):
             # Local checkpoints may include several nested safe tensor files.
             if folder == "decision/checkpoints":
                 extensions = github_sync.DATA_EXT | github_sync.MODEL_EXT | {".safetensors"}
-                permitted = github_sync.safe_data_name(name.as_posix()) and item.suffix.lower() in extensions
+                permitted = tokenizer_file(name) or (github_sync.safe_data_name(name.as_posix())
+                                                     and item.suffix.lower() in extensions)
+            elif folder == "decision/models" and item.parent == base and tokenizer_file(name):
+                permitted = True
             else:
                 permitted = github_sync.allowed(name.as_posix())
             if permitted:
@@ -235,7 +247,7 @@ def inspect(source, root, profile=None):
                 continue
             plan.runs.append(run.name)
             for item in github_sync.walk(run, recursive=False):
-                if (item.name in install.CLEF or
+                if (item.name in install.CLEF or tokenizer_file(PROFILE / "outputs" / run.name / item.name) or
                         (item.suffix.lower() in github_sync.MODEL_EXT and github_sync.safe_data_name(item.name))):
                     plan.add(item, PROFILE / "outputs" / run.name / item.name)
     if direct(source / profile / "studio.db").is_file():
@@ -350,8 +362,17 @@ def prepare(root, source, receipt, *, preview=False):
     plan.describe()
     variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
     if variant in {"cu126", "cu128"}:
-        candidates = list(legacy_cache.installed_torch(source, variant))
-        print(f"NYX | {variant} packages to verify:", ", ".join(p.name for p in candidates) or "none found")
+        if preview:
+            from standalone import setup_cuda
+            pins = dict(spec.split("==") for spec in setup_cuda.torch_build(variant))
+            print(f"NYX | Checking {variant} files and SHA-256 records for COPY. Large files can take time.", flush=True)
+            verified = legacy_cache.collect(setup_cuda.LEGACY, None, pins, source, variant)
+            for name, version in pins.items():
+                status = "verified in " + verified[name] if name in verified else "unresolved, uv will try offline first"
+                print(f"NYX | {name}=={version} | {status}")
+            print(f"NYX | {variant} packages verified for COPY: {len(verified)}/{len(pins)}. GPU test pending.")
+        else:
+            print(f"NYX | {variant} packages will be checked during setup. Use -Plan for read-only verification.")
     else:
         print("NYX | Unknown GPU compatibility. Local package check deferred.")
     print("NYX | Missing dependencies and the required AI-Thinking revision may need internet.")

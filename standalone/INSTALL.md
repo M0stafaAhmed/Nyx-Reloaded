@@ -31,6 +31,10 @@ Omit `-SearchRoot` to scan fixed local drives. Search starts with files such as 
 
 The preview can download the new source, portable Git, uv and Python. It stops before copying data, installing PyTorch, building the app or starting the server. A subsequent run can reuse the checkout it prepared.
 
+For a known CUDA build, the preview reads and hashes the recorded files for torch, torchvision and torchaudio. It checks the selected NYX environment, NYX profile and home caches, the original Studio cache and the standard Windows uv cache. Reading large DLLs can take time. Each verified package shows its source. An unresolved package can still be found by uv offline during installation. The preview does not run a CUDA kernel. The build checks the files again before installing them.
+
+Local model folders retain `special_tokens_map.json` and `added_tokens.json` when present. This applies to the Decision base, supported training checkpoints and complete merged runs. It does not change which files a GitHub sync can upload.
+
 ### Confirm the copy
 
 ```powershell

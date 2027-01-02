@@ -1,5 +1,16 @@
 # NYX changelog
 
+## 2027-01-02 — Verify cached CUDA packages before copying
+
+### Fixed
+
+- Local migration keeps the tokenizer maps in Decision models and checkpoints. The GitHub upload filters are unchanged.
+- The migration preview checks the installed packages and local caches, including the original Studio cache. It reports which PyTorch packages passed file checks and which still need resolution.
+
+### Before updating
+
+- If you already ran a preview, update the new checkout and run Install-NYX.ps1 with -Plan again. Use -SourceRoot to skip another disk search.
+
 ## 2027-01-02 — Set up NYX from a previous installation
 
 ### Added

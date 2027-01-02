@@ -1,6 +1,7 @@
 """Exercise the production search, local Git transfer and data copy on disposable disks."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -9,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from standalone import discovery, install, local_setup as local, profile_transfer as profiles
+from standalone import discovery, install, local_setup as local, profile_transfer as profiles, setup_cuda
+from standalone.test_legacy_cache import fake_wheel
 
 
 def write(path, data=b"content"):
@@ -36,6 +38,8 @@ class LocalSetup(unittest.TestCase):
         self.prometheus = write(self.old / local.MODEL, b"GGUF-sample")
         self.log = self.enterContext(patch("builtins.print"))
         self.enterContext(patch.object(install, "ROOT", self.checkout))
+        self.enterContext(patch.object(setup_cuda, "LEGACY", self.disk / "old-studio/cache/uv/archive-v0"))
+        self.enterContext(patch.object(local.legacy_cache, "windows_uv_archive", return_value=None))
 
     def populate(self):
         write(self.source / "install.json", json.dumps(
@@ -157,6 +161,52 @@ class LocalSetup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Source changed"):
             local.apply(plan, None, {})
         self.assertFalse((self.new / local.MODEL).exists())
+
+    def test_old_studio_cache_without_installed_torch_reports_three_and_does_not_write(self):
+        write(self.source / "venv/pyvenv.cfg")
+        for spec in setup_cuda.torch_build("cu126"):
+            key, version = spec.split("==")
+            fake_wheel(setup_cuda.LEGACY / key, key, version)
+        before = snapshot(self.disk)
+        with patch.dict(os.environ, NYX_CUDA_BUILD="cu126"), \
+             patch.object(local.legacy_cache.zipfile, "ZipFile", side_effect=AssertionError("preview wrote a zip")), \
+             patch.object(subprocess, "run", side_effect=AssertionError("preview started a process")):
+            local.prepare(self.new, self.old, {}, preview=True)
+        report = "\n".join(" ".join(map(str, args)) for args, _ in self.log.call_args_list)
+        self.assertEqual(report.count("verified in Studio uv cache"), 3)
+        self.assertIn("cu126 packages verified for COPY: 3/3", report)
+        self.assertEqual(snapshot(self.disk), before)
+        self.assertFalse(self.new.exists())
+
+    def test_tokenizer_maps_are_local_model_files_only(self):
+        self.populate()
+        old = self.old / "data/studio"
+        self.profile.rename(old)
+        meta = b'{"eos_token":"<end>"}'
+        expected = [Path("decision/models/special_tokens_map.json"),
+                    Path("decision/checkpoints/legacy/run/special_tokens_map.json"),
+                    Path("decision/checkpoints/legacy/run/added_tokens.json"),
+                    Path("data/studio/outputs/V11/special_tokens_map.json")]
+        rejected = [Path("decision/models/tokens.json"), Path("decision/models/special_tokens_map.json.bak"),
+                    Path("decision/checkpoints/auth/special_tokens_map.json"),
+                    Path("decision/models/nested/special_tokens_map.json"),
+                    Path("decision/datasets/special_tokens_map.json"),
+                    Path("data/studio/outputs/V11/api_token.json")]
+        for path in expected + rejected:
+            write(self.old / path, meta)
+        before = snapshot(self.old)
+        plan = local.inspect(self.old, self.new)
+        self.assertEqual(plan.profile, Path("data/studio"))
+        with patch.object(local, "restore_library"):
+            local.apply(plan, "V11", {})
+        for path in expected + rejected:
+            dest = self.new / path.as_posix().replace("data/studio/", "data/nyx/")
+            if path in expected:
+                self.assertEqual(dest.read_bytes(), meta)
+            else:
+                self.assertFalse(dest.exists(), path)
+            self.assertFalse(local.github_sync.allowed(path.as_posix()))
+        self.assertEqual(snapshot(self.old), before)
 
     def test_migration_copies_pinned_library_and_all_complete_runs(self):
         self.populate()

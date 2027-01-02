@@ -1,5 +1,6 @@
 """Read Studio's unpacked uv wheels without giving uv write access to its cache."""
 import base64
+from contextlib import nullcontext
 import csv
 from email.parser import BytesParser
 import hashlib
@@ -97,6 +98,7 @@ def installed_record(info, raw, key):
 
 
 def pack(info, destination, pins, *, installed=False):
+    """Validate the complete wheel. A preview uses the same checks without a ZIP writer."""
     name, version = info.name.removesuffix(".dist-info").split("-", 1)
     if not re.fullmatch(r"[\w.]+", name, re.ASCII) or not re.fullmatch(r"[\w.+!]+", version, re.ASCII):
         return None
@@ -112,46 +114,56 @@ def pack(info, destination, pins, *, installed=False):
     tag = next((t for t in tags if compatible_tag(t)), None)
     if not tag:
         return None
-    output = destination / f"{name}-{version}-{tag}.whl"
-    if output.exists():
-        return key
+    writer_context = nullcontext()
+    if destination is not None:
+        output = destination / f"{name}-{version}-{tag}.whl"
+        if output.exists():
+            return key
+        tmp = destination / "packing.tmp"
     record = info.name + "/RECORD"
     raw = source_file(root, record).read_bytes()
     if installed:
         raw = installed_record(info, raw, key)
     required = {info.name + "/METADATA", info.name + "/WHEEL", record}
+    if key in {"torch", "torchaudio", "torchvision"}:
+        required.add(f"{key}/__init__.py")
     seen = set()
     # ZIP_STORED streams large DLLs to disk once. No wheels or links are written
     # under the old profile. Publish only after every recorded file checks out.
-    tmp = destination / "packing.tmp"
-    with zipfile.ZipFile(tmp, "w") as archive:
+    if destination is not None:
+        writer_context = zipfile.ZipFile(tmp, "w")
+    with writer_context as archive:
         for path, checksum, size in csv.reader(io.StringIO(raw.decode("utf-8"))):
             if path.casefold() in seen:
                 raise InvalidWheel("duplicate path")
             seen.add(path.casefold())
             required.discard(path)
             if path == record:
-                archive.writestr(path, raw)
+                if archive is not None:
+                    archive.writestr(path, raw)
                 continue
             src = source_file(root, path)
             if not checksum.startswith("sha256=") or src.stat().st_size != int(size):
                 raise InvalidWheel("invalid size or digest")
             h = hashlib.sha256()
-            with src.open("rb") as reader, archive.open(path, "w", force_zip64=int(size) >= 2**31) as writer:
+            sink = archive.open(path, "w", force_zip64=int(size) >= 2**31) if archive is not None else nullcontext()
+            with sink as writer, src.open("rb") as reader:
                 while chunk := reader.read(1024 * 1024):
                     h.update(chunk)
-                    writer.write(chunk)
+                    if writer is not None:
+                        writer.write(chunk)
             if checksum != "sha256=" + base64.urlsafe_b64encode(h.digest()).decode().rstrip("="):
                 raise InvalidWheel("digest mismatch")
         if required:
-            raise InvalidWheel("missing metadata")
-    tmp.rename(output)
+            raise InvalidWheel("incomplete package record")
+    if destination is not None:
+        tmp.rename(output)
     return key
 
 
 def stage_archive(source, destination, pins):
     hits = set()
-    if not source.is_dir():
+    if not pins or not source.is_dir():
         return hits
     if source.resolve() != source or redirected(source):
         raise SystemExit("Refusing redirected Studio cache")
@@ -161,6 +173,8 @@ def stage_archive(source, destination, pins):
         for info in item.glob("*.dist-info"):
             if redirected(info) or not info.is_dir():
                 continue
+            if info.name.partition("-")[0].lower() in hits:
+                continue
             try:
                 key = pack(info, destination, pins)
             except (ValueError, FileNotFoundError, NotADirectoryError, csv.Error):
@@ -168,17 +182,25 @@ def stage_archive(source, destination, pins):
                 continue
             if key:
                 hits.add(key)
+                if len(hits) == len(pins):
+                    return hits
     return hits
 
 
-def stage(source, destination, pins):
-    hits = set()
-    seed = os.environ.get("NYX_LOCAL_PACKAGE_SOURCE")
+def windows_uv_archive():
+    local = os.environ.get("LOCALAPPDATA")
+    if os.name == "nt" and local and Path(local).is_absolute():
+        return Path(local) / "uv/cache/archive-v0"
+
+
+def collect(source, destination, pins, seed, variant):
+    """Resolve each package once, in the same order for preview and installation."""
+    hits = {}
+    archives = []
     if seed:
         root = Path(seed)
         if not root.is_absolute() or root.resolve() != root or redirected(root):
             raise SystemExit("Invalid NYX package source")
-        variant = os.environ.get("NYX_CUDA_BUILD", "cu126")
         for info in installed_torch(root, variant):
             if info.name.partition("-")[0].lower() in hits:
                 continue
@@ -189,9 +211,26 @@ def stage(source, destination, pins):
                 continue
             if key:
                 print("NYX | Verified local package:", info.name, flush=True)
-                hits.add(key)
+                hits[key] = "previous NYX environment"
         for name in ("data/nyx", "data/studio"):
-            hits.update(stage_archive(root / name / "cache/uv/archive-v0", destination,
-                                      {k: v for k, v in pins.items() if k not in hits}))
-    hits.update(stage_archive(source, destination, {k: v for k, v in pins.items() if k not in hits}))
+            archives.append((root / name / "cache/uv/archive-v0", f"{name} uv cache"))
+        for checkout in checkouts(root):
+            archives.append((checkout / ".nyx/home/.unsloth/studio/cache/uv/archive-v0", "NYX home uv cache"))
+    archives.append((source, "Studio uv cache"))
+    for folder, label in archives:
+        remaining = {k: v for k, v in pins.items() if k not in hits}
+        for key in stage_archive(folder, destination, remaining):
+            hits[key] = label
+    if seed:
+        # The normal uv resolver still handles all other packages and cache formats.
+        folder = windows_uv_archive()
+        missing = {k: pins[k] for k in ("torch", "torchvision", "torchaudio") if k in pins and k not in hits}
+        if folder and missing:
+            for key in stage_archive(folder, destination, missing):
+                hits[key] = "Windows uv cache"
     return hits
+
+
+def stage(source, destination, pins):
+    return set(collect(source, destination, pins, os.environ.get("NYX_LOCAL_PACKAGE_SOURCE"),
+                       os.environ.get("NYX_CUDA_BUILD", "cu126")))
